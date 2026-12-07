@@ -29,6 +29,13 @@ import database as db
 import sys
 import importlib.util
 
+# Grunnmappe for serveren
+BASE_DIR = Path(os.environ["LOCALAPPDATA"]) / "Elektra" / "Kontoret System" / "Server"
+# Path til mappen som inneholder lydklippene
+path_til_lydklipp = str(BASE_DIR / "sanger_kontoret") + os.sep
+# Opprett mappen dersom den ikke finnes
+os.makedirs(path_til_lydklipp, exist_ok=True)
+
 #henter config
 if getattr(sys, "frozen", False):
     CONFIG_DIR = os.path.dirname(sys.executable)
@@ -48,6 +55,11 @@ def open_config():
 def open_folder():
     os.startfile(str(config_path.parent))
 
+# Filnavn til appikon
+Icon = "ElektraLogo-01.ico"
+
+
+
 
 pygame.init()
 pygame.mixer.init()
@@ -56,15 +68,9 @@ pygame.mixer.init()
 #serverporten
 serverPort = con.serverPort
 
-#path til mappen som inneholder lydklippene
-path_til_lydklipp = con.path_til_lydklipp
-
 #komunikasjon med QLC+
 QLC_IP = con.QLC_IP
 QLC_port = con.QLC_port
-
-#filnavn til appikon
-Icon = con.Icon
 
 #broadcast port
 broadcastPort = con.broadcast_port
