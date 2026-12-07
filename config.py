@@ -1,19 +1,28 @@
+import os
+from pathlib import Path
 
-#serverporten
-serverPort = 12000
+# Grunnmappe for serveren
+BASE_DIR = Path(os.environ["LOCALAPPDATA"]) / "Elektra" / "Kontoret System" / "Server"
+# Path til mappen som inneholder lydklippene
+path_til_lydklipp = str(BASE_DIR / "sanger_kontoret") + os.sep
+# Opprett mappen dersom den ikke finnes
+os.makedirs(path_til_lydklipp, exist_ok=True)
 
-#path til mappen som inneholder lydklippene
-path_til_lydklipp = "C:\\Users\\noah\\Downloads\\Sanger_kontoret\\"
 
-#filnavn til appikon
+
+
+# Filnavn til appikon
 Icon = "ElektraLogo-01.ico"
 
-#komunikasjon med QLC+
-QLC_IP = "127.0.0.1"
-QLC_port = 7700 
+# Serverporten
+serverPort = 12000
 
-#broadcast port
+# Kommunikasjon med QLC+
+QLC_IP = "127.0.0.1"
+QLC_port = 7700
+
+# Broadcast port
 broadcast_port = 5005
 
-#Egendefinert input for QLC+ avsluttning
+# Standard QLC+ scene
 custom_qlc_avsluttning_default = "Fest"

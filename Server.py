@@ -22,10 +22,32 @@ from tkinter import messagebox
 from tkinter import Spinbox
 from tkinter import colorchooser
 from pythonosc.udp_client import SimpleUDPClient
+import subprocess
 
 import les_fra_esp as esp
 import database as db
-import config as con
+import sys
+import importlib.util
+
+#henter config
+if getattr(sys, "frozen", False):
+    CONFIG_DIR = os.path.dirname(sys.executable)
+else:
+    CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+config_path = os.path.join(CONFIG_DIR, "config.py")
+spec = importlib.util.spec_from_file_location("config", config_path)
+con = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(con)
+
+# Filsti til konfigurasjonsfilen
+config_path = Path(con.__file__).resolve()
+# Åpne konfigurasjonsfilen
+def open_config():
+    subprocess.Popen(["notepad.exe", str(config_path)])
+# Åpne konfigurasjonsmappen
+def open_folder():
+    os.startfile(str(config_path.parent))
+
 
 pygame.init()
 pygame.mixer.init()
@@ -774,10 +796,18 @@ def main():
         custom_qlc_info = tk.Frame(main_frame, bd=2, relief="groove")
         custom_qlc_info.pack()
         custom_qlc_var = tk.BooleanVar(value=custom_qlc_input)
-        tk.Checkbutton(custom_qlc_info, text="Bruk egendefinert QLC+ avsluttning", font=("Helvetica", 10), variable=custom_qlc_var, command=lambda: uppdate_variable("custom_qlc_input", custom_qlc_var)).pack(pady=1)
-        tk.Label(custom_qlc_info, text="Input:").pack(pady=1)
-        qlc_entry = tk.Entry(custom_qlc_info, textvariable=qlc_input, width=18)
-        qlc_entry.pack(pady=4)
+        tk.Checkbutton(
+            custom_qlc_info,
+            text="Bruk standard QLC+ scene",
+            font=("Helvetica", 10),
+            variable=custom_qlc_var,
+            command=lambda: uppdate_variable("custom_qlc_input", custom_qlc_var)
+        ).pack(pady=1)
+        input_frame = tk.Frame(custom_qlc_info)
+        input_frame.pack(pady=4)
+        tk.Label(input_frame, text="Scene:").pack(side="left", padx=5)
+        qlc_entry = tk.Entry(input_frame, textvariable=qlc_input, width=18)
+        qlc_entry.pack(side="left", padx=5)
         qlc_input.trace_add("write", lambda *args: on_change(qlc_input))
         qlc_entry.insert(0, custom_qlc_input_default)
 
@@ -793,8 +823,11 @@ def main():
         godta_mp3_var = tk.BooleanVar(value=godta_MP3)
         tk.Checkbutton(main_frame, text="Godta mp3-fil", font=("Helvetica", 10), variable=godta_mp3_var, command=lambda: uppdate_variable("godta_MP3", godta_mp3_var)).pack(pady=1)
 
-
         tk.Button(main_frame, text="Client manual", width=bredde, command=lambda: vis_txt_fil(Funksjoner_beskrivelse)).pack(pady=1)
+
+        tk.Button(main_frame, text="Rediger config", command=open_config).pack(pady=2)
+
+        tk.Button(main_frame, text="Åpne lydklippmappe", command=lambda: os.startfile(path_til_lydklipp)).pack(pady=2)
 
         return main_frame
 
