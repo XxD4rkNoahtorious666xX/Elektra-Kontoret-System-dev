@@ -1,4 +1,3 @@
-
 import time
 import pyautogui
 import pygame
@@ -29,13 +28,6 @@ import database as db
 import sys
 import importlib.util
 
-# Grunnmappe for serveren
-BASE_DIR = Path(os.environ["LOCALAPPDATA"]) / "Elektra" / "Kontoret System" / "Server"
-# Path til mappen som inneholder lydklippene
-path_til_lydklipp = str(BASE_DIR / "sanger_kontoret") + os.sep
-# Opprett mappen dersom den ikke finnes
-os.makedirs(path_til_lydklipp, exist_ok=True)
-
 #henter config
 if getattr(sys, "frozen", False):
     CONFIG_DIR = os.path.dirname(sys.executable)
@@ -45,6 +37,17 @@ config_path = os.path.join(CONFIG_DIR, "config.py")
 spec = importlib.util.spec_from_file_location("config", config_path)
 con = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(con)
+
+# Grunnmappe for serveren
+BASE_DIR = Path(os.environ["LOCALAPPDATA"]) / "Elektra" / "Kontoret System" / "Server"
+# Path til mappen som inneholder lydklippene
+path_til_lydklipp = str(BASE_DIR / "sanger_kontoret") + os.sep
+# Path til database
+database_path = str(BASE_DIR / "min_database.db")
+
+# Opprett mappe til lydklipp dersom den ikke finnes
+os.makedirs(path_til_lydklipp, exist_ok=True)
+
 
 # Filsti til konfigurasjonsfilen
 config_path = Path(con.__file__).resolve()
@@ -58,12 +61,12 @@ def open_folder():
 # Filnavn til appikon
 Icon = "ElektraLogo-01.ico"
 
-
+#lag database
+db.Make_a_table("min_database.db")
 
 
 pygame.init()
 pygame.mixer.init()
-
 
 #serverporten
 serverPort = con.serverPort
@@ -390,7 +393,14 @@ def main():
         if(db.Sjekk_KortID_database(parametre[0], parametre[1])[0] == True):
             sang_para = db.hent_sang_fra_kortid(parametre[0], parametre[1])
             print(sang_para)
-            return [True, queue_song([sang_para[0], sang_para[1], sang_para[2], sang_para[3], sang_para[4]])]
+            return [True, queue_song([
+                    sang_para[0],
+                    sang_para[1],
+                    sang_para[2],
+                    sang_para[3],
+                    sang_para[4],
+                    sang_para[5]
+                ])]
     
         return [False, None]
 
@@ -510,7 +520,14 @@ def main():
     def Server():
         while True:
             logg(f"[{threading.current_thread().name}] Ready to receive", ULG)
-            connectionSocket, addr = serverSocket.accept()
+
+            try:
+                connectionSocket, addr = serverSocket.accept()
+
+            except OSError as e:
+                if getattr(e, "winerror", None) == 10038:
+                    break
+                raise
 
             # 1: Ta imot JSON-kommando først (f.eks. 1024 bytes)
             data = connectionSocket.recv(1024).decode().strip()

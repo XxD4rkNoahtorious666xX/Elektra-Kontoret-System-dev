@@ -6,16 +6,29 @@ import time
 # For å slette kort fra databasen, bruk funksjonen: delete_card(Database, KortID, KortNavn)
 # For å avlese hele databasen, bruk funksjonen: Hent_tabell(Database)
 
-
 behandle_database_lock = threading.Lock()
+
+import os
+from pathlib import Path
+
+DATA_DIR = (
+    Path(os.environ["LOCALAPPDATA"])
+    / "Elektra"
+    / "Kontoret System"
+    / "Server"
+)
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+def connect_database(Database):
+    database_path = DATA_DIR / Path(Database).name
+    return sqlite3.connect(database_path)
 
 
 def Make_a_table(Database):
-    conn = sqlite3.connect(Database)
+    conn = connect_database(Database)
     cursor = conn.cursor()
-    
 
-    # Lag en tabell
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS kort (
             id INTEGER PRIMARY KEY,
@@ -23,12 +36,22 @@ def Make_a_table(Database):
             KortNavn TEXT,
             Sang TEXT,
             Start BOOL,
-            volum REAL,      
+            volum REAL,
             Stopp_spotify BOOL,
-            Scene TEXT       
-            
+            Scene TEXT,
+            Broadcast TEXT DEFAULT ''
         )
     ''')
+
+    # Sjekk om Broadcast finnes i eksisterende database
+    cursor.execute("PRAGMA table_info(kort)")
+    kolonner = [rad[1] for rad in cursor.fetchall()]
+
+    # Legg til Broadcast dersom kolonnen mangler
+    if "Broadcast" not in kolonner:
+        cursor.execute(
+            "ALTER TABLE kort ADD COLUMN Broadcast TEXT DEFAULT ''"
+        )
 
     conn.commit()
     conn.close()
@@ -36,24 +59,37 @@ def Make_a_table(Database):
 def ToLower(tekst):
     return tekst.lower()
 
-def Append_database(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene):
-    # Lag (eller koble til) en database
-    conn = sqlite3.connect(Database)
+def Append_database(Database, KortID, KortNavn, Sang, Start,
+                    volum, stopp_spotify, Scene, Broadcast):
+
+    Make_a_table(Database)
+
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
-    # Lag en tabell
-    Make_a_table(Database)
-    
-    # Legg til en rad
-    cursor.execute('INSERT INTO kort (KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene) VALUES (?, ?, ?, ?, ?, ?, ?)', (KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene))
+    cursor.execute('''
+        INSERT INTO kort (
+            KortID,
+            KortNavn,
+            Sang,
+            Start,
+            volum,
+            stopp_spotify,
+            Scene,
+            Broadcast
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        KortID, KortNavn, Sang, Start,
+        volum, stopp_spotify, Scene, Broadcast
+    ))
 
-    # Lagre endringer og lukk
     conn.commit()
     conn.close()
 
 
 def Skriv_ut_tabell(Database):
-    conn = sqlite3.connect(Database)
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
     # Hent alle rader fra tabellen
@@ -70,22 +106,29 @@ def Skriv_ut_tabell(Database):
 
 
 def hent_sang_fra_kortid(Database, kortID):
-    conn = sqlite3.connect(Database)
+    Make_a_table(Database)
+
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
-    cursor.execute("SELECT Sang, Start, volum, Stopp_spotify, Scene FROM kort WHERE KortID = ?", (kortID,))
+    cursor.execute('''
+        SELECT Sang, Start, volum, Stopp_spotify, Scene, Broadcast
+        FROM kort
+        WHERE KortID = ?
+    ''', (kortID,))
+
     rad = cursor.fetchone()
 
     conn.close()
 
     if rad:
-        return rad[0], rad[1], rad[2], rad[3], rad[4]  # Returnerer selve sangnavnet
+        return rad[0], rad[1], rad[2], rad[3], rad[4], rad[5]
     else:
-        return None  # Fant ikke kortet
+        return None
 
 def Sjekk_KortID_database(Database, KortID):
     # Lag (eller koble til) en database
-    conn = sqlite3.connect(Database)
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
     # Sjekk om personen allerede finnes
@@ -101,7 +144,7 @@ def Sjekk_KortID_database(Database, KortID):
 
 def Sjekk_KortNavn_database(Database, KortNavn):
     # Lag (eller koble til) en database
-    conn = sqlite3.connect(Database)
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
     # Sjekk om personen allerede finnes
@@ -116,49 +159,73 @@ def Sjekk_KortNavn_database(Database, KortNavn):
         return False, None
 
 
-def update_Database(rad, Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene):
-    conn = sqlite3.connect(Database)
+def update_Database(rad, Database, KortID, KortNavn, Sang,
+                    Start, volum, stopp_spotify, Scene, Broadcast):
+
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
     cursor.execute('''
-    UPDATE kort
-    SET KortID = ?,
-        KortNavn = ?,
-        Sang = ?,
-        Start = ?,
-        volum = ?,
-        stopp_spotify = ?,
-        Scene = ?
-    WHERE id = ?
-    ''', (KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene, rad))
+        UPDATE kort
+        SET KortID = ?,
+            KortNavn = ?,
+            Sang = ?,
+            Start = ?,
+            volum = ?,
+            stopp_spotify = ?,
+            Scene = ?,
+            Broadcast = ?
+        WHERE id = ?
+    ''', (
+        KortID, KortNavn, Sang, Start,
+        volum, stopp_spotify, Scene, Broadcast, rad
+    ))
 
     conn.commit()
     conn.close()
 
-def Add_to_Database(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene):
+def Add_to_Database(Database, KortID, KortNavn, Sang,
+                    Start, volum, stopp_spotify, Scene, Broadcast):
+
     with behandle_database_lock:
         Make_a_table(Database)
+
         if Sjekk_KortID_database(Database, KortID)[0]:
-            #print("oppdaterer database")
-            update_Database(Sjekk_KortID_database(Database, KortID)[1], Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene)
+            update_Database(
+                Sjekk_KortID_database(Database, KortID)[1],
+                Database, KortID, KortNavn, Sang,
+                Start, volum, stopp_spotify, Scene, Broadcast
+            )
 
-        elif(Sjekk_KortID_database(Database, KortID)[0] == False):
-            #print("legger til i database")
-            Append_database(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene)
+        else:
+            Append_database(
+                Database, KortID, KortNavn, Sang,
+                Start, volum, stopp_spotify, Scene, Broadcast
+            )
 
-def save_card(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene):
+def save_card(Database, KortID, KortNavn, Sang, Start,
+              volum, stopp_spotify, Scene, Broadcast=""):
+
     Make_a_table(Database)
     KortNavn = ToLower(KortNavn)
-    if (Sjekk_KortID_database(Database, KortID)[0] == True):
-        Add_to_Database(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene)
-        return "Kort-ID finnes allerede, verdier oppdatert"
-    
-    elif(Sjekk_KortNavn_database(Database, KortNavn)[0] == True):
-        return "Dette navnet er allerede tatt, kort ikke lagret"
-    
-    Add_to_Database(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Scene)
 
-    if (Sjekk_KortID_database(Database, KortID)[0] == True):
+    if Sjekk_KortID_database(Database, KortID)[0]:
+        Add_to_Database(
+            Database, KortID, KortNavn, Sang,
+            Start, volum, stopp_spotify, Scene, Broadcast
+        )
+
+        return "Kort-ID finnes allerede, verdier oppdatert"
+
+    elif Sjekk_KortNavn_database(Database, KortNavn)[0]:
+        return "Dette navnet er allerede tatt, kort ikke lagret"
+
+    Add_to_Database(
+        Database, KortID, KortNavn, Sang,
+        Start, volum, stopp_spotify, Scene, Broadcast
+    )
+
+    if Sjekk_KortID_database(Database, KortID)[0]:
         return f"Kortet: [{KortID}, {KortNavn}] ble lagt til i databasen"
     else:
         return "Kortet ble ikke lagt til i databasen"
@@ -166,7 +233,7 @@ def save_card(Database, KortID, KortNavn, Sang, Start, volum, stopp_spotify, Sce
 
 def slett_KortID(Database, KortID):
     with behandle_database_lock:
-        conn = sqlite3.connect(Database)
+        conn = connect_database(Database)
         cursor = conn.cursor()
 
         cursor.execute("DELETE FROM kort WHERE KortID = ?", (KortID,))
@@ -191,7 +258,7 @@ def delete_card_by_id(Database, KortID):
 
 def slett_KortNavn(Database, KortNavn):
     with behandle_database_lock:
-        conn = sqlite3.connect(Database)
+        conn = connect_database(Database)
         cursor = conn.cursor()
 
         cursor.execute("DELETE FROM kort WHERE KortNavn = ?", (KortNavn,))
@@ -227,7 +294,7 @@ def delete_card(Database, KortID, KortNavn):
 
 
 def Hent_tabell(Database):
-    conn = sqlite3.connect(Database)
+    conn = connect_database(Database)
     cursor = conn.cursor()
 
     Make_a_table(Database)
