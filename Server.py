@@ -1,4 +1,5 @@
 import time
+import math
 import pyautogui
 import pygame
 from pycaw.pycaw import AudioUtilities
@@ -8,18 +9,11 @@ import socket
 import queue
 import json
 import pythoncom
-import tkinter as tk
 from datetime import datetime
-from tkinter import ttk
-from tkinter import simpledialog
-from tabulate import tabulate
 import os
 import ctypes
 import glob
 from pathlib import Path
-from tkinter import messagebox
-from tkinter import Spinbox
-from tkinter import colorchooser
 from pythonosc.udp_client import SimpleUDPClient
 import subprocess
 
@@ -48,7 +42,6 @@ database_path = str(BASE_DIR / "min_database.db")
 # Opprett mappe til lydklipp dersom den ikke finnes
 os.makedirs(path_til_lydklipp, exist_ok=True)
 
-
 # Filsti til konfigurasjonsfilen
 config_path = Path(con.__file__).resolve()
 # Åpne konfigurasjonsfilen
@@ -62,8 +55,7 @@ def open_folder():
 Icon = "ElektraLogo-01.ico"
 
 #lag database
-db.Make_a_table("min_database.db")
-
+db.Make_a_table(database_path)
 
 pygame.init()
 pygame.mixer.init()
@@ -114,70 +106,19 @@ scene_queue = queue.Queue()
 
 logg_lock = threading.Lock()
 
-
-
 # Hent mappen der dette skriptet ligger
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+RESOURCE_DIR = getattr(sys, "_MEIPASS", CONFIG_DIR)
 
-def on_close():
 
-    global serverSocket
-    try:
-        if serverSocket:
-            serverSocket.close()
-    except Exception as e:
-        print("Feil ved lukking av socket:", e)
-    finally:
-        root_frame.destroy()
-    # Sett unik AppUserModelID for prosessen (Windows trenger dette for å vise oppgavelinjeikon riktig)
-
+import customtkinter as ctk
+from tkinter import messagebox, simpledialog, ttk, Canvas
 try:
     app_id = "elektra.kontoret.server"  # Kan være hva som helst, men bør være unik for appen
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
 except Exception as e:
     print("Kunne ikke sette AppUserModelID:", e)
 
-# Ikonsti (absolutt bane til .ico-filen)
-ikonsti = os.path.join(BASE_DIR, Icon)
-
-# Start hovedvindu
-root_frame = tk.Tk()
-root_frame.protocol("WM_DELETE_WINDOW", on_close)
-root_frame.title("Kontoret Server")
-root_frame.geometry("1000x800")
-
-# Sett vanlig vindusikon
-try:
-    root_frame.iconbitmap(ikonsti)
-except Exception as e:
-    print("Kunne ikke sette vindusikon:", e)
-
-root = tk.Frame(root_frame)
-root.pack(fill="both", expand=True)
-
-
-
-
-def sett_oppgavelinjeikon():
-        try:
-            hwnd = root.winfo_id()
-            hicon = ctypes.windll.user32.LoadImageW(0, ikonsti, 1, 0, 0, 0x00000010)
-            if not hicon:
-                print(f"[{threading.current_thread().name}] Kunne ikke laste ikon via LoadImageW")
-                return
-            WM_SETICON = 0x0080
-            ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, 0, hicon)  # ICON_SMALL
-            ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, 1, hicon)  # ICON_BIG
-        except Exception as e:
-            print("Feil", e)
-            
-def dominate_frame(root, frames):
-            for widget in root.winfo_children():
-                widget.pack_forget()
-            for frame in frames:
-                frame.pack(pady=1)
-
-def main():
+def main(window):
 
     global stopp_musikk
     global Musikk_Spilles
@@ -199,7 +140,7 @@ def main():
     serverSocket.listen(1)
 
     # Lag full sti til funksjoner-filen
-    Funksjoner_beskrivelse = os.path.join(BASE_DIR, "Funksjoner_manual.txt")
+    Funksjoner_beskrivelse = os.path.join(RESOURCE_DIR, "Funksjoner_manual.txt")
 
     def oppdater_sanger():
         global sanger_liste
@@ -210,10 +151,6 @@ def main():
             sanger_liste.append(filnavn)
 
     oppdater_sanger()
-
-    def oppdater_felt(felt, nye_verdier):
-        felt.config(values=nye_verdier)
-
     def get_spotify_volume():
         sessions = AudioUtilities.GetAllSessions()
         for session in sessions:
@@ -250,11 +187,16 @@ def main():
                     return True
         return False
 
+    spotify_paused = threading.Event()
+    spotify_muted = threading.Event()
+
     def pause_spotify():
         """Pauser Spotify ved å sende Play/Pause tastetrykk"""
         if spotify_is_running() == True:
             pyautogui.press('playpause')
             time.sleep(1)
+            if not spotify_is_running():
+                spotify_paused.set()
 
     def start_spotify():
         """Gjenopptar Spotify ved å sende Play/Pause tastetrykk"""
@@ -266,16 +208,20 @@ def main():
         path = path_til_lydklipp
         return path + name + ".mp3"
     
+    active_broadcasts = set()
+    song_duration = 0.0
+
     def broadcast_message(message, value):
-        #Sender en broadcast melding på nettverket
-        message = [message, value]
-        try:
+        # Status følger siste vellykkede lokale UDP-utsending.
+        payload = [message, value]
+        if message:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                sock.sendto(json.dumps(message).encode(), ('<broadcast>', broadcastPort))
-                logg(f"[{threading.current_thread().name}] Sendte broadcast melding: {message}", ULG)
-        finally:
-            sock.close()
+                sock.sendto(json.dumps(payload).encode(), ('<broadcast>', broadcastPort))
+            events.put(("broadcast", (message, value)))
+        if message == "Takeover":
+            events.put(("takeover", value))
+        logg(f"[{threading.current_thread().name}] Sendte broadcast melding: {payload}", ULG)
 
     def finnes_sang(sangnavn):
         #Sjekker om sangfilen finnes i mappen
@@ -291,6 +237,7 @@ def main():
         SimpleUDPClient(QLC_IP, QLC_port).send_message(navn, value)
             
     def play_clip(data):
+        nonlocal song_duration
         global stopp_musikk
         global Musikk_Spilles
         global gjeldende_sang
@@ -298,68 +245,55 @@ def main():
         global sang_ferdig_qlc_input
 
         pythoncom.CoInitialize()
-
-        #broadcast at takeover starter
-        broadcast_message("Takeover", 1)
+        volume = None
+        was_spotify_running = False
+        takeover = False
         try:
+            broadcast_message("Takeover", 1)
+            takeover = True
             broadcast_message(data[5], 1)
+            if data[3]:
+                volume = get_spotify_volume()
+                was_spotify_running = spotify_is_running()
+                if volume is not None:
+                    set_all_spotify_volumes(0.0)
+                    spotify_muted.set()
+            gjeldende_sang = data[0]
+            song_duration = pygame.mixer.Sound(SongToPath(data[0])).get_length()
+            pygame.mixer.music.load(SongToPath(data[0]))
+            pygame.mixer.music.set_volume(data[2])
+            pygame.mixer.music.play()
+            Musikk_Spilles = True
+            scene_queue.put([data[4], 255])
+            while pygame.mixer.music.get_busy():
+                if stopp_musikk or closing.is_set():
+                    break
+                if data[3] and spotify_is_running():
+                    spotify_paused.clear()
+                    pause_spotify()
+                time.sleep(0.1)
         finally:
-            pass
-
-        #Stopper spotify og lagrer volum
-        volume = get_spotify_volume()
-        was_spotity_running = spotify_is_running()
-        if data[3]:
-            set_all_spotify_volumes(0.0)
-
-        #finner valgt sang og spiller den
-        gjeldende_sang = data[0]
-        pygame.mixer.music.load(SongToPath(data[0]))
-        pygame.mixer.music.set_volume(data[2])
-        Musikk_Spilles = True
-        pygame.mixer.music.play()
-
-        #sender signal til QLC+
-        input = data[4]
-        logg(f"[{threading.current_thread().name}] Aktiverer input: {input} i QLC+", ULG)
-        scene_queue.put([input, 255])
-
-        #sjekker om spotify kjører og pauser den
-        while pygame.mixer.music.get_busy():
-            time.sleep(0.1)
-            if (spotify_is_running() and data[3]):
-                logg(f"[{threading.current_thread().name}] Spotify kjører, pauser...", ULG)
-                pause_spotify()
-            if stopp_musikk == True:
-                stopp_musikk = False
-                pygame.mixer.music.stop()
-                break
-
-        Musikk_Spilles = False
-        gjeldende_sang = None
-
-        #broadcast at takeover er ferdig
-        broadcast_message("Takeover", 0)
-        try:
-            broadcast_message(data[5], 0)
-        finally:
-            pass
-
-        #gjenopptar spotify og volum
-        logg(f"[{threading.current_thread().name}] Lydklipp ferdig, gjenopptar Spotify...", ULG)
-        set_all_spotify_volumes(1.0)
-        if was_spotity_running:
-            start_spotify()
-
-        #sender signal til QLC+
-        if custom_qlc_input == True:
-            input = sang_ferdig_qlc_input
-            logg(f"[{threading.current_thread().name}] Deaktiverer input: {input}, i QLC+", ULG)
-            scene_queue.put([input, 255]) #aktiverer signal i QLC+
-        else:
-            input = data[4]
-            logg(f"[{threading.current_thread().name}] Deaktiverer input: {input}, i QLC+", ULG)
-            scene_queue.put([input, 255]) #deaktiverer signal i QLC+
+            pygame.mixer.music.stop()
+            Musikk_Spilles = False
+            gjeldende_sang = None
+            song_duration = 0.0
+            stopp_musikk = False
+            try:
+                if data[3]:
+                    if volume is not None:
+                        set_all_spotify_volumes(volume)
+                    if was_spotify_running and spotify_paused.is_set():
+                        start_spotify()
+            finally:
+                spotify_paused.clear()
+                spotify_muted.clear()
+                pythoncom.CoUninitialize()
+                if takeover:
+                    try:
+                        broadcast_message("Takeover", 0)
+                        broadcast_message(data[5], 0)
+                    finally:
+                        scene_queue.put([sang_ferdig_qlc_input if custom_qlc_input else data[4], 255])
 
     def queue_song(sentence):
         global stopp_musikk
@@ -406,6 +340,7 @@ def main():
 
     def motta_mp3(connectionSocket, filnavn, lengde):
         global path_til_lydklipp
+        filnavn = os.path.basename(filnavn)
         full_sti = os.path.join(path_til_lydklipp, f"M_{filnavn}")
         
         with open(full_sti, "wb") as f:
@@ -417,8 +352,7 @@ def main():
                 f.write(chunk)
                 mottatt += len(chunk)
         oppdater_sanger()
-        oppdater_felt(velg_sang, sanger_liste)
-        oppdater_felt(Sang, sanger_liste)
+        events.put(("songs", list(sanger_liste)))
         logg(f"[{threading.current_thread().name}] Mottok MP3-fil: {filnavn}, lagrer som: {full_sti}", ULG)
         
         return f"MP3-fil mottatt og lagret"
@@ -432,6 +366,9 @@ def main():
     #--------------------------------------------------------------------------------------------------------------------
 
     def kjør_funksjon(funksjon_navn, parametre, connectionSocket):
+        if funksjon_navn in ("save_card", "delete_card", "spill_sang_fra_kort", "get_database"):
+            parametre = list(parametre)
+            parametre[0] = database_path
 
         #funksjon 1
         if(funksjon_navn == "spill_sang"):
@@ -446,22 +383,24 @@ def main():
                 
         #funksjon 2
         elif(funksjon_navn == "save_card"):
-            return db.save_card(parametre[0], parametre[1], parametre[2], parametre[3], parametre[4], parametre[5], parametre[6], parametre[7], parametre[8])
+            return db.save_card(database_path, parametre[1], parametre[2], parametre[3], parametre[4], parametre[5], parametre[6], parametre[7], parametre[8])
 
         #funksjon 3
         elif(funksjon_navn == "delete_card"):
-            return db.delete_card(parametre[0], parametre[1], parametre[2])
+            return db.delete_card(database_path, parametre[1], parametre[2])
 
         #funksjon 4
         elif(funksjon_navn == "spill_sang_fra_kort" and godta_kort):
-            return spill_sang_fra_kort(parametre)
+            return spill_sang_fra_kort([database_path, parametre[1]])
         
         #funksjon 5
         elif(funksjon_navn == "get_database"):
-            return send_tabell(connectionSocket, parametre[0])
+            return send_tabell(connectionSocket, database_path)
 
         #funksjon 6
         elif(funksjon_navn == "save_mp3"):
+            if not godta_MP3:
+                return "MP3-mottak er deaktivert"
             return motta_mp3(connectionSocket, parametre[0], parametre[1])
         
         #funksjon 7
@@ -474,40 +413,6 @@ def main():
             send_osc_til_qlc(parametre[0], parametre[1])
             return True
             
-    def scan_og_spill():
-        IDe = esp.les_fra_esp(esp.finn_esp_port())
-        kjør_funksjon("spill_sang_fra_kort", ["min_database.db", IDe])
-
-    def vis_database(database):
-        rader = db.Hent_tabell(database)
-        kolonner = ["ID", "KortID", "KortNavn", "Sang", "Start", "Volum", "Stopp_spotify", "Scene", "Broadcast"]
-
-        # Lag tabellen som tekst
-        tabell_tekst = tabulate(rader, headers=kolonner, tablefmt="grid")
-        logg(f"[{threading.current_thread().name}] Viser Database", ULG)
-
-        # Lag nytt vindu
-        ny_vindu = tk.Toplevel()
-        ny_vindu.title("Databasetabell")
-
-        # Legg tabellen inn i en Text-widget (for lett rulling og kopiering)
-        text_widget = tk.Text(ny_vindu, wrap="none", width=120, height=30)
-        text_widget.insert("1.0", tabell_tekst)
-        text_widget.config(state="disabled")  # Gjør den skrivebeskyttet
-        text_widget.pack(padx=10, pady=10)
-
-    def vis_txt_fil(filnavn):
-        with open(filnavn, 'r', encoding='utf-8') as f:
-            innhold = f.read()
-
-        ny_vindu = tk.Toplevel()
-        ny_vindu.title(f"Viser {filnavn}")
-
-        text_widget = tk.Text(ny_vindu, wrap="word", font=("Courier", 10))
-        text_widget.insert("1.0", innhold)
-        text_widget.config(state="disabled")  # Gjør den skrivebeskyttet
-        text_widget.pack(expand=True, fill="both", padx=10, pady=10)
-
     def aktiver_input_i_QLC(input, value):
         client = SimpleUDPClient(QLC_IP, QLC_port)
         if input:
@@ -525,26 +430,19 @@ def main():
                 connectionSocket, addr = serverSocket.accept()
 
             except OSError as e:
-                if getattr(e, "winerror", None) == 10038:
+                if closing.is_set() or getattr(e, "winerror", None) == 10038:
                     break
                 raise
 
-            # 1: Ta imot JSON-kommando først (f.eks. 1024 bytes)
-            data = connectionSocket.recv(1024).decode().strip()
-            sentence = json.loads(data)
-            logg(f"[{threading.current_thread().name}] Fikk melding: {sentence}", ULG)
-
-            kommando, param = sentence[0], sentence[1]
-            try:
-                svar = kjør_funksjon(kommando, param, connectionSocket)
-                # Svar tilbake
-                response = svar
-                logg(f"[{threading.current_thread().name}] Sender respons: {response}", ULG)
-
-            finally:
-                connectionSocket.send(json.dumps(response).encode())
-                connectionSocket.close()                
-
+            with connectionSocket:
+                try:
+                    connectionSocket.settimeout(15)
+                    sentence = json.loads(connectionSocket.recv(1024).decode().strip())
+                    logg(f"Fikk melding: {sentence}", ULG)
+                    response = kjør_funksjon(sentence[0], sentence[1], connectionSocket)
+                    connectionSocket.sendall(json.dumps(response).encode())
+                except Exception as e:
+                    logg(f"Serverfeil: {e}", ULG)
 
     def musikkspiller():
         while True:
@@ -562,52 +460,10 @@ def main():
     def QLC_pluss_manager():
         while True:
             input = scene_queue.get()
-            aktiver_input_i_QLC(input[0], input[1])
-        
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    
-
+            try:
+                aktiver_input_i_QLC(input[0], input[1])
+            except Exception as e:
+                logg(f"QLC+ feil: {e}", ULG)
     def hent_ip_adresse():
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -620,707 +476,301 @@ def main():
             s.close()
         return ip
 
-    def dummy():
-        return 
+    def network_monitor():
+        while not closing.is_set():
+            ip = hent_ip_adresse()
+            online = False
+            for host in ("1.1.1.1", "8.8.8.8"):
+                try:
+                    with socket.create_connection((host, 443), timeout=2):
+                        online = True
+                    break
+                except OSError:
+                    pass
+            events.put(("network", (ip, online)))
+            if closing.wait(5):
+                break
 
-    def skann_og_spill(timeout=5_000):
-        logg(f"[{threading.current_thread().name}] Skanner kort", ULG)
-        resultat = {"id": None, "feil": None}
-        ferdig = {"status": False}  # For å se om vi fikk svar i tide
+    events = queue.Queue()
+    ULG = None
+    def logg(melding, _=None):
+        events.put(("log", f"{datetime.now():%H:%M:%S}; {melding}"))
 
-        def les():
+    def safe(fn):
+        try:
+            return fn()
+        except Exception as e:
+            logg(str(e))
+            messagebox.showerror("Feil", str(e), parent=window)
+
+    def button(parent, label, fn):
+        b = ctk.CTkButton(parent, text=label, command=lambda: safe(fn), height=36)
+        b.pack(fill="x", padx=12, pady=5)
+        return b
+
+    def entry(parent, value=""):
+        e = ctk.CTkEntry(parent)
+        e.insert(0, str(value))
+        return e
+
+    def combo(parent, items, default=""):
+        c = ctk.CTkComboBox(parent, values=[str(i) for i in items])
+        c.set(default)
+        return c
+
+    def field(parent, label, widget):
+        row = parent.grid_size()[1]
+        ctk.CTkLabel(parent, text=label).grid(row=row, column=0, sticky="w", padx=12, pady=8)
+        widget.grid(row=row, column=1, sticky="ew", padx=12, pady=8)
+        parent.grid_columnconfigure(1, weight=1)
+        return widget
+
+    def form(parent):
+        f = ctk.CTkFrame(parent)
+        f.pack(fill="x", padx=16, pady=12)
+        return f
+
+    def scan(callback):
+        if scan_busy[0]:
+            raise RuntimeError("En kortskanning pågår allerede.")
+        scan_busy[0] = True
+        token = {"active": True}
+        def worker():
             try:
-                port = esp.finn_esp_port()
-                kort_id = esp.les_fra_esp(port)
-                resultat["id"] = kort_id
+                value = esp.les_fra_esp(esp.finn_esp_port())
+                events.put(("scan", (token, callback, value, None)))
             except Exception as e:
-                resultat["feil"] = str(e)
-            finally:
-                ferdig["status"] = True
-            root.after(0, lambda: spill_sang_fra_kort(["min_database.db", kort_id]))  # Oppdater GUI i hovedtråd
-
-        def timeout_sjekk():
-            if not ferdig["status"]:
-                messagebox.showwarning("Tidsavbrudd", "Ingen kort ble skannet innen tiden.")
-        
-        threading.Thread(target=les, daemon=True).start()
-        root.after(timeout, timeout_sjekk)
-
-    def skann_kort(felt, root, timeout=5_000):  # timeout i millisekunder
-        logg(f"[{threading.current_thread().name}] Skanner kort", ULG)
-        resultat = {"id": None, "feil": None}
-        ferdig = {"status": False}  # For å se om vi fikk svar i tide
-
-        def les():
-            try:
-                port = esp.finn_esp_port()
-                kort_id = esp.les_fra_esp(port)
-                resultat["id"] = kort_id
-            except Exception as e:
-                resultat["feil"] = str(e)
-            finally:
-                ferdig["status"] = True
-                root.after(0, oppdater_gui)  # Oppdater GUI i hovedtråd
-
-        def oppdater_gui():
-            if resultat["feil"]:
-                messagebox.showerror("Feil", f"Feil ved skanning: {resultat['feil']}")
-            elif resultat["id"]:
-                felt.delete(0, "end")
-                felt.insert(0, resultat["id"])
-            else:
-                messagebox.showinfo("Info", "Ingen ID ble funnet.")
-
-        def timeout_sjekk():
-            if not ferdig["status"]:
-                messagebox.showwarning("Tidsavbrudd", "Ingen kort ble skannet innen tiden.")
-        
-        threading.Thread(target=les, daemon=True).start()
-        root.after(timeout, timeout_sjekk)
-
-    def sjekk_felter_og_kjør_funksjon(funksjon, widget_liste):
-        import tkinter.messagebox
-        
-        for widget in widget_liste:
-            # Hent verdien fra widget:
-            if isinstance(widget, (tk.Entry, ttk.Combobox)):
-                verdi = widget.get().strip()
-                if not verdi:
-                    tkinter.messagebox.showwarning("Manglende informasjon", "Vennligst fyll ut alle feltene.")
-                    return False
-        svar = funksjon()
-        logg(f"[{threading.current_thread().name}] {svar}", ULG)
-        return True
-
-    def siste_logg_frame(root, logg_liste, antall_logg=3):
-        frame = tk.Frame(root)
-
-        tekstboks = tk.Text(frame, height=antall_logg + 1, width=80, state="disabled", bg="#f0f0f0")
-        tekstboks.pack()
-
-        def oppdater_siste_melding(ny_logg):
-            tekstboks.config(state="normal")
-            tekstboks.delete("1.0", tk.END)
-
-            if ny_logg:
-                # Hent de siste n loggene og snu rekkefølgen hvis ønskelig
-                siste_n = reversed(ny_logg[-antall_logg:])
-                tekstboks.insert(tk.END, "".join(siste_n))
-            else:
-                tekstboks.insert(tk.END, "Ingen loggmeldinger ennå.")
-
-            tekstboks.config(state="disabled")
-
-        # Oppdater første gang
-        oppdater_siste_melding(logg_liste)
-
-        return [frame, oppdater_siste_melding]
-
-    def logg(melding, navn_på_logg_menu):
-        with logg_lock:
-            logg_liste = navn_på_logg_menu[1]
-            tekstboks = navn_på_logg_menu[2]  # tekstboksen
-            nå = datetime.now().strftime("%H:%M:%S")
-            
-            # Konfigurer tagger (gjøres én gang)
-            tekstboks.tag_configure("tid", foreground="blue")  # Tidspunkt i grått
-            tekstboks.tag_configure("melding", foreground="black")  # Melding i svart (valgfritt)
-
-            logg_liste.append(f"{nå}; {melding}\n")
-            tekstboks.config(state="normal")
-
-            # Skriv selve meldingen med melding-tag
-            tekstboks.insert("1.0", f"{melding}\n", "melding")
-
-            # Skriv tidspunkt med tag
-            tekstboks.insert("1.0", f"{nå}; ", "tid")
-
-            tekstboks.see(tk.END)
-            tekstboks.config(state="disabled")
-            SLG[1](navn_på_logg_menu[1])
-
-    def uppdate_variable(varnavn: str, verdi):
-        globals()[varnavn] = verdi.get()
-        logg(f"{varnavn} er nå: {globals()[varnavn]}", ULG)
-
-    def laas_opp(root, frame):
-        passord = simpledialog.askstring("Passord", "Skriv inn passord for å låse opp:", show="*")
-        if passord == "elektra":  # Sett ditt passord her
-            dominate_frame(root, frame)
-        else:
-            tk.messagebox.showerror("Feil passord", "Passordet er feil!")
-        
-    
-
-
-
-
-
-
-    # menyer--------------------------------------------------------------------------------------------------
-    subframe_width = 300
-    subframe_height = 540
-
-
-    def main_menu(root):
-        bredde = 15
-        main_frame = tk.Frame(root)
-        tk.Button(main_frame, text="Avslutt", width=bredde, command=lambda: on_close()).pack(pady=1, side="bottom")
-        tk.Button(main_frame, text="Logg", width=bredde, command=lambda: dominate_frame(root, [ULG[0]])).pack(pady=1)
-        tk.Button(main_frame, text="Lyd kontroller", width=bredde, command=lambda: dominate_frame(root, [KM])).pack(pady=1)
-        tk.Button(main_frame, text="Behandle database", width=bredde, command=lambda: laas_opp(root, [Behandle_kort_menu_frame])).pack(pady=1)
-        tk.Button(main_frame, text="QLC+", width=bredde, command=lambda: dominate_frame(root, [QLC_menu])).pack(pady=1)
-        tk.Button(main_frame, text="Innstillinger", width=bredde, command=lambda: dominate_frame(root, [SM])).pack(pady=1)
-        #tk.Button(main_frame, text="Lys kontroller", width=bredde, command=lambda: dominate_frame(root, [Lys_menu])).pack(pady=1)
-        return main_frame
-    
-    def logg_menu(root):
-        bredde = 15
-        main_frame = tk.Frame(root)
-        logg_innhold = []
-        tk.Button(main_frame, text="Tilbake", width=bredde, command=lambda: dominate_frame(root, [HS])).pack(pady=1)
-        # Ramme som holder tekst og scrollbar
-        frame = tk.Frame(main_frame)
-        scrollbar = tk.Scrollbar(frame)
-        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        # Tekstboks
-        tekstboks = tk.Text(frame, wrap=tk.WORD, yscrollcommand=scrollbar.set, width=100, height=25)
-        tekstboks.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scrollbar.config(command=tekstboks.yview)
-        tekstboks.config(state="disabled")
-        frame.pack()
-        return [main_frame, logg_innhold, tekstboks]
-
-    def settings_menu(root):
-        bredde = 15
-        global serverPort
-        global broadcastPort
-        global custom_qlc_input
-        global sang_ferdig_qlc_input
-        global custom_qlc_input_default
-        main_frame = tk.Frame(root)
-
-        def on_change(felt):
-            global sang_ferdig_qlc_input
-            sang_ferdig_qlc_input = felt.get().strip()
-
-        tk.Button(main_frame, text="Tilbake", width=bredde, command=lambda: dominate_frame(root, [HS])).pack(pady=1)
-
-        #Server info ramme
-        server_info = tk.Frame(main_frame, bd=2, relief="groove")
-        server_info.pack()
-        tk.Label(server_info, text=f"Server IP: {hent_ip_adresse()}", fg="gray").pack(anchor="w")
-        tk.Label(server_info, text=f"Server port: {serverPort}", fg="gray").pack(anchor="w")
-        tk.Label(server_info, text=f"Broadcast port: {broadcastPort}", fg="gray").pack(anchor="w")
-        tk.Label(server_info, text=f"Lydklipp path: {path_til_lydklipp}", fg="gray").pack(anchor="w")
-
-        # Custom QLC input
-        qlc_input = tk.StringVar()
-        custom_qlc_info = tk.Frame(main_frame, bd=2, relief="groove")
-        custom_qlc_info.pack()
-        custom_qlc_var = tk.BooleanVar(value=custom_qlc_input)
-        tk.Checkbutton(
-            custom_qlc_info,
-            text="Bruk standard QLC+ scene",
-            font=("Helvetica", 10),
-            variable=custom_qlc_var,
-            command=lambda: uppdate_variable("custom_qlc_input", custom_qlc_var)
-        ).pack(pady=1)
-        input_frame = tk.Frame(custom_qlc_info)
-        input_frame.pack(pady=4)
-        tk.Label(input_frame, text="Scene:").pack(side="left", padx=5)
-        qlc_entry = tk.Entry(input_frame, textvariable=qlc_input, width=18)
-        qlc_entry.pack(side="left", padx=5)
-        qlc_input.trace_add("write", lambda *args: on_change(qlc_input))
-        qlc_entry.insert(0, custom_qlc_input_default)
-
-        # Godta sang knapp
-        godta_knapp_var = tk.BooleanVar(value=godta_knapp)
-        tk.Checkbutton(main_frame, text="Godta sang fra knapp", font=("Helvetica", 10), variable=godta_knapp_var, command=lambda: uppdate_variable("godta_knapp", godta_knapp_var)).pack(pady=1)
-
-        # Godta sang fra kort
-        godta_kort_var = tk.BooleanVar(value=godta_kort)
-        tk.Checkbutton(main_frame, text="Godta sang fra kort", font=("Helvetica", 10), variable=godta_kort_var, command=lambda: uppdate_variable("godta_kort", godta_kort_var)).pack(pady=1)
-
-        # Godta mp3 filer
-        godta_mp3_var = tk.BooleanVar(value=godta_MP3)
-        tk.Checkbutton(main_frame, text="Godta mp3-fil", font=("Helvetica", 10), variable=godta_mp3_var, command=lambda: uppdate_variable("godta_MP3", godta_mp3_var)).pack(pady=1)
-
-        tk.Button(main_frame, text="Client manual", width=bredde, command=lambda: vis_txt_fil(Funksjoner_beskrivelse)).pack(pady=1)
-
-        tk.Button(main_frame, text="Rediger config", command=open_config).pack(pady=2)
-
-        tk.Button(main_frame, text="Åpne lydklippmappe", command=lambda: os.startfile(path_til_lydklipp)).pack(pady=2)
-
-        return main_frame
-
-    def lyd_kontroll_menu(root):
-        global sanger_liste
-        bredde = 15
-
-        main_frame = tk.Frame(root, bd=2)
-        main_frame.pack(fill="both", expand=True)
-        tk.Button(main_frame, text="Tilbake", width=bredde, command=lambda: tilbake()).pack(pady=1)
-
-        width = subframe_width
-        height = subframe_height
-
-        frame1 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame2 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame3 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-
-        frame1.pack_propagate(False)
-        frame2.pack_propagate(False)
-        frame3.pack_propagate(False)
-
-        # Funksjon for å spørre om passord og vise beskyttede Frames
-        def avansert_kontroll_menu():
-                frame2.pack(side="left", padx=5, pady=5)
-                frame3.pack(side="left", padx=5, pady=5)
-                avansert_knapp.forget()
-
-        
-        def tilbake():
-            frame2.forget()
-            frame3.forget()
-            avansert_knapp.pack(pady=10)
-            dominate_frame(root, [HS])
-
-        # Knapp for å låse opp frame2 og frame3
-        avansert_knapp_frame = tk.Frame(main_frame)
-        avansert_knapp_frame.pack(pady=10, side="bottom")
-        avansert_knapp = tk.Button(avansert_knapp_frame, text="Mer", width=bredde, command=avansert_kontroll_menu)
-        avansert_knapp.pack(pady=10)
-
-        frame1.pack(side="left", padx=5, pady=5)
-        #frame2.pack(side="left", padx=5, pady=5)
-        #frame3.pack(side="left", padx=5, pady=5)
-
-
-        #frame 1
-        underframe1 = tk.Frame(frame1, bd=2, relief="groove")
-        tk.Button(underframe1, text="Legg til sang", width=bredde, command=lambda: dummy()).pack(pady=5)
-
-        tk.Label(frame1, text=f"Musikkspiller", fg="black").pack(anchor="w", pady=5)
-        
-        tk.Button(frame1, text="Scan og spill sang", width=bredde, command=lambda: skann_og_spill()).pack(pady=1)
-        tk.Button(frame1, text="Stopp sang", width=bredde, command=lambda: queue_song([None, False, 1.0])).pack(pady=5, side="bottom")
-        tk.Button(frame1, text="Start sang", width=bredde, command=lambda: queue_song([velg_sang.get().strip(), True, float(velg_volum.get().strip()), funksjons_mapping_pause_spotify[pause_spotify.get()], velg_scene.get(), velg_broadcast.get() ])).pack(pady=1, side="bottom")
-        
-        velg_sang_frame = tk.Frame(frame1)
-        velg_sang_frame.pack(pady=5)
-
-        global velg_sang
-        tk.Label(velg_sang_frame, text="Sang:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-        velg_sang = ttk.Combobox(velg_sang_frame, width=15, values=sanger_liste)
-        velg_sang.grid(row=0, column=1, padx=5, pady=2)
-
-        volume_liste = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
-        tk.Label(velg_sang_frame, text="Volum:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-        velg_volum = ttk.Combobox(velg_sang_frame, width=15, values=volume_liste, state="readonly")
-        velg_volum.insert(0, 1.0)
-        velg_volum.grid(row=1, column=1, padx=5, pady=2)
-
-        funksjons_mapping_pause_spotify = {"Stopp": 1, "Ikke Stopp": 0}
-        tk.Label(velg_sang_frame, text="Spotify:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-        pause_spotify = ttk.Combobox(velg_sang_frame, width=15, values=list(funksjons_mapping_pause_spotify.keys()), state="readonly")
-        pause_spotify.insert(0, "Stopp")
-        pause_spotify.grid(row=2, column=1, padx=5, pady=2)
-
-        scene_liste = [None]
-        tk.Label(velg_sang_frame, text="Scene:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-        velg_scene = ttk.Combobox(velg_sang_frame, width=15, values=scene_liste)
-        velg_scene.grid(row=3, column=1, padx=5, pady=2)
-
-        broadcast_liste = [None]
-        tk.Label(velg_sang_frame, text="Broadcast:").grid(row=4, column=0, sticky="w", padx=5, pady=2)
-        velg_broadcast = ttk.Combobox(velg_sang_frame, width=15, values=broadcast_liste)
-        velg_broadcast.grid(row=4, column=1, padx=5, pady=2)
-
-        #frame 2
-        
-        #frame 3
-
-        return main_frame
-
-    def behandle_kort_menu(root):
-        global sanger_liste
-        bredde = 15
-
-        main_frame = tk.Frame(root, bd=2, relief="groove")
-        main_frame.pack(fill="both", expand=True)
-        tk.Button(main_frame, text="Tilbake", width=bredde, command=lambda: tilbake()).pack(pady=1)
-
-        width = subframe_width
-        height = subframe_height
-
-        frame1 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame2 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame3 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-
-        frame1.pack_propagate(False)
-        frame2.pack_propagate(False)
-        frame3.pack_propagate(False)
-
-        # Funksjon for å spørre om passord og vise beskyttede Frames
-        def avansert_kontroll_menu():
-                frame2.pack(side="left", padx=5, pady=5)
-                frame3.pack(side="left", padx=5, pady=5)
-                avansert_knapp.forget()
-        
-        def tilbake():
-            frame2.forget()
-            frame3.forget()
-            avansert_knapp.pack(pady=10)
-            dominate_frame(root, [HS])
-
-        # Knapp for å låse opp frame2 og frame3
-        avansert_knapp_frame = tk.Frame(main_frame)
-        avansert_knapp_frame.pack(pady=10, side="bottom")
-        avansert_knapp = tk.Button(avansert_knapp_frame, text="Mer", width=bredde, command=avansert_kontroll_menu)
-        avansert_knapp.pack(pady=10)
-
-        frame1.pack(side="left", padx=5, pady=5)
-        #frame1.pack(side="left", padx=5, pady=5)
-        #frame3.pack(side="left", padx=5, pady=5)
-
-        #frame 1
-        tk.Label(frame1, text=f"Behandle database", fg="black").pack(anchor="w", pady=5)
-        tk.Button(frame1, text="Scan kort", width=bredde, command=lambda: skann_kort(IDe, root_frame)).pack(pady=1)
-
-        id_navn_startsignal = tk.Frame(frame1)
-        id_navn_startsignal.pack(pady=5)
-
-        #ID
-        tk.Label(id_navn_startsignal, text="ID:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-        IDe = tk.Entry(id_navn_startsignal, width=18)
-        IDe.grid(row=0, column=1, padx=5, pady=2)
-
-        #Navn
-        tk.Label(id_navn_startsignal, text="Navn:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-        Navn = tk.Entry(id_navn_startsignal, width=18)
-        Navn.grid(row=1, column=1, padx=5, pady=2)
-
-        #Sang
-        global Sang
-        tk.Label(id_navn_startsignal, text="Sang:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-        Sang = ttk.Combobox(id_navn_startsignal, width=15, values=sanger_liste)
-        Sang.grid(row=2, column=1, padx=5, pady=2) 
-
-        #Funksjon
-        funksjons_mapping = {"Start": 1, "Stopp": 0}
-        tk.Label(id_navn_startsignal, text="Funksjon:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-        Funksjon = ttk.Combobox(id_navn_startsignal, width=15, values=list(funksjons_mapping.keys()), state="readonly")
-        Funksjon.grid(row=3, column=1, padx=5, pady=2)  
-
-        #Volum
-        volume_liste = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
-        tk.Label(id_navn_startsignal, text="Volum:").grid(row=4, column=0, sticky="w", padx=5, pady=2)
-        volume = ttk.Combobox(id_navn_startsignal, width=15, values=volume_liste, state="readonly")
-        volume.grid(row=4, column=1, padx=5, pady=2)
-
-        #Stopp spotify
-        stopp_spotify_map = {"Stopp": 1, "Ikke Stopp": 0}
-        tk.Label(id_navn_startsignal, text="Spotify:").grid(row=5, column=0, sticky="w", padx=5, pady=2)
-        stopp_spotify = ttk.Combobox(id_navn_startsignal, width=15, values=list(stopp_spotify_map.keys()), state="readonly")
-        stopp_spotify.grid(row=5, column=1, padx=5, pady=2)
-
-        #Scene
-        scene_liste = [None]
-        tk.Label(id_navn_startsignal, text="Scene:").grid(row=6, column=0, sticky="w", padx=5, pady=2)
-        velg_scene = ttk.Combobox(id_navn_startsignal, width=15, values=scene_liste)
-        velg_scene.grid(row=6, column=1, padx=5, pady=2)
-
-        #Broadcast
-        broadcast_liste = [None]
-        tk.Label(id_navn_startsignal, text="Broadcast:").grid(row=7, column=0, sticky="w", padx=5, pady=2)
-        velg_broadcast = ttk.Combobox(id_navn_startsignal, width=15, values=broadcast_liste)
-        velg_broadcast.grid(row=7, column=1, padx=5, pady=2)
-
-
-        tk.Button(frame1, text="Legg til kort", width=bredde, command=lambda: sjekk_felter_og_kjør_funksjon(lambda: db.save_card('min_database.db', IDe.get().strip(), Navn.get().strip(), Sang.get().strip(), funksjons_mapping.get(Funksjon.get().strip(), 0), volume.get().strip(), stopp_spotify_map.get(stopp_spotify.get().strip(), 0), velg_scene.get().strip(), velg_broadcast.get().strip()), [IDe, Navn, Funksjon, volume, stopp_spotify, velg_scene, velg_broadcast])).pack(pady=5, side="bottom")
-        tk.Button(frame1, text="Slett kort", width=bredde, command=lambda: sjekk_felter_og_kjør_funksjon(lambda: db.delete_card('min_database.db', IDe.get().strip(), Navn.get().strip()), [1])).pack(pady=1, side="bottom")
-        tk.Button(frame1, text="Se database", width=bredde, command=lambda: vis_database("min_database.db")).pack(pady=5, side="bottom")
-
-        #frame 2
-
-        #frame 3
-
-        return main_frame
-
-    def lys_kontroll_menu(root):
-        global ESP_liste
-        bredde = 15
-
-        main_frame = tk.Frame(root, bd=2, relief="groove")
-        main_frame.pack(fill="both", expand=True)
-        tk.Button(main_frame, text="Tilbake", width=bredde, command=lambda: tilbake()).pack(pady=1)
-
-        width = subframe_width
-        height = 475
-
-        frame1 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame2 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame3 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-
-        frame1.pack_propagate(False)
-        frame2.pack_propagate(False)
-        frame3.pack_propagate(False)
-
-        # Funksjon for å spørre om passord og vise beskyttede Frames
-        def laas_opp():
-            passord = simpledialog.askstring("Passord", "Skriv inn passord for å låse opp:", show="*")
-            if passord == "elektra":  # Sett ditt passord her
-                frame2.pack(side="left", padx=5, pady=5)
-                frame3.pack(side="left", padx=5, pady=5)
-                underframe1.pack(padx=5, pady=5)
-            else:
-                tk.messagebox.showerror("Feil passord", "Passordet er feil!")
-        
-        def tilbake():
-            frame2.forget()
-            frame3.forget()
-            underframe1.forget()
-            dominate_frame(root, [HS])
-        
-        def validate_spinbox_input(P):
-            if P == "":
-                return True
-            try:
-                value = int(P)
-                return 0 <= value <= 255
-            except ValueError:
-                return False
-        
-        def velg_farge():
-            farge = colorchooser.askcolor(title="Velg farge")
-            if farge[1] is not None:
-                valgt_farge.set(farge[1])  # farge[1] er hex-strengen, f.eks. "#ff0000"
-                farge_visning.config(bg=farge[1])
-
-        # Knapp for å låse opp frame2 og frame3
-        avansert_knapp = tk.Button(main_frame, text="Mer", width=bredde, command=laas_opp)
-        avansert_knapp.pack(pady=10, side="bottom")
-
-        frame1.pack(side="left", padx=5, pady=5)
-        #frame2.pack(side="left", padx=5, pady=5)
-        #frame3.pack(side="left", padx=5, pady=5)
-
-
-        #frame 1
-        underframe1 = tk.Frame(frame1, bd=2, relief="groove")
-        tk.Button(underframe1, text="Legg til lys", width=bredde, command=lambda: dummy()).pack(pady=5)
-
-        tk.Label(frame1, text=f"Lysmixer", fg="black").pack(anchor="w", pady=5)
-        
-        tk.Button(frame1, text="Oppdater lys", width=bredde, command=lambda: dummy()).pack(pady=5, side="bottom")
-        
-        velg_esp_frame = tk.Frame(frame1)
-        velg_esp_frame.pack(pady=5)
-
-        tk.Label(velg_esp_frame, text="ESP:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-        velg_esp = ttk.Combobox(velg_esp_frame, width=15, values=ESP_liste)
-        velg_esp.grid(row=0, column=1, padx=5, pady=3)
-
-        tk.Label(velg_esp_frame, text="Section:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-        velg_section = ttk.Combobox(velg_esp_frame, width=15, values=ESP_liste)
-        velg_section.grid(row=1, column=1, padx=5, pady=3)
-        
-        tk.Label(velg_esp_frame, text="Effekt:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-        velg_effekt = ttk.Combobox(velg_esp_frame, width=15, values=ESP_liste)
-        velg_effekt.grid(row=2, column=1, padx=5, pady=3)
-
-
-        vcmd = root.register(validate_spinbox_input)
-
-        tk.Label(velg_esp_frame, text="Hastighet:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-        velg_hastighet = Spinbox(velg_esp_frame, from_=0, to=255, width=16, validate="key", validatecommand=(vcmd, "%P"))
-        velg_hastighet.grid(row=3, column=1, padx=5, pady=3)
-
-        tk.Label(velg_esp_frame, text="Lysstyrke:").grid(row=4, column=0, sticky="w", padx=5, pady=2)
-        velg_styrke = Spinbox(velg_esp_frame, from_=0, to=255, width=16, validate="key", validatecommand=(vcmd, "%P"))
-        velg_styrke.grid(row=4, column=1, padx=5, pady=3)
-
-        tk.Label(velg_esp_frame, text="Farge:").grid(row=5, column=0, sticky="w", padx=5, pady=2)
-        valgt_farge = tk.StringVar()
-        farge_knapp = tk.Button(velg_esp_frame, text="Velg farge", command=velg_farge, height=1, width=10)
-        farge_knapp.grid(row=5, column=1, columnspan=1, padx=5, pady=3, sticky="w")
-        # Vis valgt farge i en liten boks
-        farge_visning = tk.Label(velg_esp_frame, width=4, bg="white", relief="solid", bd=1)
-        farge_visning.grid(row=5, column=1, padx=7, sticky="e")
-
-
-        #frame 2
-        tk.Label(frame2, text=f"Behandle database", fg="black").pack(anchor="w", pady=5)
-        
-        id_navn_startsignal = tk.Frame(frame2)
-        id_navn_startsignal.pack(pady=5)
-
-        tk.Label(id_navn_startsignal, text="MAC Adr:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-        IDe = tk.Entry(id_navn_startsignal, width=18)
-        IDe.grid(row=0, column=1, padx=5, pady=2)
-
-        tk.Label(id_navn_startsignal, text="Navn:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-        Navn = tk.Entry(id_navn_startsignal, width=18)
-        Navn.grid(row=1, column=1, padx=5, pady=2)
-
-
-        tk.Button(frame2, text="Legg til ESP", width=bredde, command=lambda: dummy()).pack(pady=5, side="bottom")
-        tk.Button(frame2, text="Slett ESP", width=bredde, command=lambda: dummy()).pack(pady=5, side="bottom")
-        tk.Button(frame2, text="Se database", width=bredde, command=lambda: dummy()).pack(pady=5, side="bottom")
-
-
-        #frame 3
-        return main_frame
-
-    def QLC_kontroll_menu(root):
-        bredde = 15
-
-        main_frame = tk.Frame(root, bd=2, relief="groove")
-        main_frame.pack(fill="both", expand=True)
-        tk.Button(main_frame, text="Tilbake", width=bredde, command=lambda: tilbake()).pack(pady=1)
-
-        width = subframe_width
-        height = subframe_height
-
-        frame1 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame2 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-        frame3 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-
-        frame1.pack_propagate(False)
-        frame2.pack_propagate(False)
-        frame3.pack_propagate(False)
-
-        # Funksjon for å spørre om passord og vise beskyttede Frames
-        def avansert_kontroll_menu():
-                frame2.pack(side="left", padx=5, pady=5)
-                frame3.pack(side="left", padx=5, pady=5)
-                avansert_knapp.forget()
-
-        def tilbake():
-            frame2.forget()
-            frame3.forget()
-            avansert_knapp.pack(pady=10)
-            dominate_frame(root, [HS])
-
-        # Knapp for å låse opp frame2 og frame3
-        avansert_knapp_frame = tk.Frame(main_frame)
-        avansert_knapp_frame.pack(pady=10, side="bottom")
-        avansert_knapp = tk.Button(avansert_knapp_frame, text="Mer", width=bredde, command=avansert_kontroll_menu)
-        avansert_knapp.pack(pady=10)
-
-        frame1.pack(side="left", padx=5, pady=5)
-        #frame2.pack(side="left", padx=5, pady=5)
-        #frame3.pack(side="left", padx=5, pady=5)
-
-
-        #frame 1
-        tk.Label(frame1, text=f"QLC+", fg="black").pack(anchor="w", pady=5)
-        
-        tk.Button(frame1, text="send signal", width=bredde, command=lambda: send_osc_til_qlc(velg_kanal_navn.get(), int(kanal_verdi.get()))).pack(pady=5, side="bottom")
-        
-        velg_sang_frame = tk.Frame(frame1)
-        velg_sang_frame.pack(pady=5)
-
-        tk.Label(velg_sang_frame, text="Kanal navn:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-        velg_kanal_navn = ttk.Entry(velg_sang_frame, width=15)
-        velg_kanal_navn.grid(row=0, column=1, padx=5, pady=2)
-
-        tk.Label(velg_sang_frame, text="Verdi:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-        kanal_verdi = ttk.Entry(velg_sang_frame, width=15)
-        kanal_verdi.grid(row=1, column=1, padx=5, pady=2)
-
-        #frame 2
-        
-        #frame 3
-
-        return main_frame
-
-    HS = main_menu(root)
-    SM = settings_menu(root)
-    ULG = logg_menu(root)
-    KM = lyd_kontroll_menu(root)
-    Behandle_kort_menu_frame = behandle_kort_menu(root)
-    Lys_menu = lys_kontroll_menu(root)
-    SLG = siste_logg_frame(root_frame, ULG[1])
-    QLC_menu = QLC_kontroll_menu(root)
-
-    SLG[0].pack(pady=10, side="bottom")
-
-    Thread3 = threading.Thread(target=QLC_pluss_manager, daemon=True, name="QLC+ Manager")
-    Thread2 = threading.Thread(target=musikkspiller, daemon=True, name="Musikkspiller")
-    Thread1 = threading.Thread(target=Server, daemon=True, name="Server")
-    Thread1.start()
-    Thread2.start()
-    Thread3.start()
-
-    dominate_frame(root, [HS])
-
-
-def start_up_menu(root):
-    bredde = 15
-
-    main_frame = tk.Frame(root, bd=2)
-    main_frame.pack(fill="both", expand=True)
-
-    # Funksjoner
-    def start_server():
-        global serverPort
-        global QLC_IP
-        global QLC_port
-        global broadcastPort
-
-        serverPort = int(server_port.get())
-        QLC_IP = QLC_Server_IP.get()
-        QLC_port = int(QLC_Server_port.get())
-        broadcastPort = int(broadcast_port.get())
-
-        main()
-        
-
-    # OK-knapp
-    tk.Button(main_frame, text="OK", width=bredde, command=start_server).pack(pady=10)
-
-    width = 330
-    height = 475
-    frame1 = tk.Frame(main_frame, width=width, height=height, bd=2, relief="groove")
-    frame1.pack(side="left", padx=5, pady=5)
-    frame1.pack_propagate(False)
-
-    # Frame 1
-    tk.Label(frame1, text="Initialisering", fg="black").pack(anchor="w", pady=5)
-
-    # Lager en underframe for innstillinger
-    port_frame = tk.Frame(frame1)
-    port_frame.pack(anchor="w", pady=2)
-
-    tk.Label(port_frame, text="Server port:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-    server_port = ttk.Entry(port_frame, width=15)
-    server_port.grid(row=0, column=1, padx=5, pady=2)
-    server_port.insert(0, serverPort)
-
-    tk.Label(port_frame, text="QLC+ Server IP:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-    QLC_Server_IP = ttk.Entry(port_frame, width=15)
-    QLC_Server_IP.grid(row=1, column=1, padx=5, pady=2)
-    QLC_Server_IP.insert(0, QLC_IP)
-
-    tk.Label(port_frame, text="QLC+ Server Port:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-    QLC_Server_port = ttk.Entry(port_frame, width=15)
-    QLC_Server_port.grid(row=2, column=1, padx=5, pady=2)
-    QLC_Server_port.insert(0, QLC_port)
-
-    tk.Label(port_frame, text="Broadcast port:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-    broadcast_port = ttk.Entry(port_frame, width=15)
-    broadcast_port.grid(row=3, column=1, padx=5, pady=2)
-    broadcast_port.insert(0, broadcastPort)
-
-    return main_frame
-
-
-
-Start_menu = start_up_menu(root)
-dominate_frame(root, [Start_menu])
-
-
-root_frame.after(200, sett_oppgavelinjeikon)
-root_frame.mainloop()
+                events.put(("scan", (token, callback, None, str(e))))
+        def timeout():
+            if token["active"]:
+                token["active"] = False
+                messagebox.showwarning("Tidsavbrudd", "Ingen kort ble skannet innen tiden.", parent=window)
+        threading.Thread(target=worker, daemon=True).start()
+        window.after(5000, timeout)
+
+    scan_busy = [False]
+    central = ctk.CTkFrame(window, fg_color="transparent")
+    body = ctk.CTkFrame(central, fg_color="transparent")
+    body.pack(fill="both", expand=True)
+    nav = ctk.CTkFrame(body, width=190, fg_color="#20334B")
+    nav.pack(side="left", fill="y", padx=(0, 12))
+    ctk.CTkLabel(nav, text="ELEKTRA", font=("Segoe UI", 24, "bold")).pack(pady=22)
+    stack = ctk.CTkFrame(body, fg_color="transparent")
+    stack.pack(side="left", fill="both", expand=True)
+    def page(title):
+        w = ctk.CTkScrollableFrame(stack, fg_color="#182536")
+        ctk.CTkLabel(w, text=title, font=("Segoe UI", 26, "bold")).pack(anchor="w", padx=16, pady=16)
+        return w
+    def show(w):
+        for child in stack.winfo_children(): child.pack_forget()
+        w.pack(fill="both", expand=True)
+    home = page("Kontoret Server")
+    status_panel = ctk.CTkFrame(home, fg_color="transparent")
+    status_panel.pack(fill="x", padx=16, pady=(0, 4))
+    def status_card(column, title, initial, color):
+        status_panel.grid_columnconfigure(column, weight=1, uniform="status")
+        frame = ctk.CTkFrame(status_panel, fg_color="#20334B", corner_radius=12)
+        frame.grid(row=0, column=column, sticky="nsew", padx=4)
+        ctk.CTkLabel(frame, text=title, font=("Segoe UI", 14, "bold")).pack(pady=(10, 2))
+        label = ctk.CTkLabel(frame, text=initial, text_color=color, wraplength=180)
+        label.pack(padx=6, pady=(0, 10))
+        return label
+    server_status = status_card(0, "Server", "● Aktiv", "#80d6a0")
+    network_status = status_card(1, "Internett", "● Sjekker …", "#aabbd0")
+    player = ctk.CTkFrame(home, fg_color="#20334B", corner_radius=16)
+    player.pack(fill="x", padx=16, pady=16)
+    ctk.CTkLabel(player, text="LYDAVSPILLING", text_color="#9aafc7", font=("Segoe UI", 13, "bold")).pack(pady=(18, 4))
+    status = ctk.CTkLabel(player, text="Ingen lydklipp spilles", font=("Segoe UI", 21, "bold"), wraplength=500)
+    status.pack(pady=8)
+    equalizer = Canvas(player, width=320, height=112, bg="#20334B", highlightthickness=0)
+    equalizer.pack(pady=12)
+    bars = [equalizer.create_rectangle(12+i*25, 52, 26+i*25, 60, fill="#425773", outline="") for i in range(12)]
+    progress = ctk.CTkProgressBar(player, progress_color="#55b5ff")
+    progress.pack(fill="x", padx=24, pady=(4, 4))
+    progress.set(0)
+    timing = ctk.CTkLabel(player, text="00:00  /  00:00     |     00:00 igjen")
+    timing.pack(pady=(0, 8))
+    spotify_row = ctk.CTkFrame(player, fg_color="#182536", corner_radius=12)
+    spotify_row.pack(fill="x", padx=18, pady=(8,4))
+    spotify_icon = Canvas(spotify_row, width=44, height=44, bg="#182536", highlightthickness=0)
+    spotify_icon.pack(side="left", padx=12, pady=8)
+    circle = spotify_icon.create_oval(5,5,39,39,fill="#425773",outline="")
+    pause_left = spotify_icon.create_rectangle(15,13,20,31,fill="#182536",outline="",state="hidden")
+    pause_right = spotify_icon.create_rectangle(24,13,29,31,fill="#182536",outline="",state="hidden")
+    note = spotify_icon.create_text(22,22,text="♫",fill="#d0dbea",font=("Segoe UI",20,"bold"))
+    spotify_status = ctk.CTkLabel(spotify_row,text="Spotify – ingen aktiv pause",font=("Segoe UI",15,"bold"))
+    spotify_status.pack(side="left", padx=4, pady=12)
+
+    mixer_row = ctk.CTkFrame(player, fg_color="#182536", corner_radius=12)
+    mixer_row.pack(fill="x", padx=18, pady=(4,18))
+    mixer_icon = Canvas(mixer_row, width=44, height=44, bg="#182536", highlightthickness=0)
+    mixer_icon.pack(side="left", padx=12, pady=8)
+    mixer_circle = mixer_icon.create_oval(5,5,39,39,fill="#80d6a0",outline="")
+    mixer_controls = []
+    for x, y in ((15,17), (22,26), (29,19)):
+        mixer_controls.append(mixer_icon.create_line(x,12,x,32,fill="#182536",width=2))
+        mixer_controls.append(mixer_icon.create_rectangle(x-3,y-2,x+3,y+2,fill="#182536",outline=""))
+    mixer_speaker = mixer_icon.create_polygon(12,19,17,19,23,13,23,31,17,25,12,25,fill="#182536",state="hidden")
+    mixer_cross = [mixer_icon.create_line(26,18,33,26,fill="#182536",width=2,state="hidden"),
+                   mixer_icon.create_line(33,18,26,26,fill="#182536",width=2,state="hidden")]
+    mixer_status = ctk.CTkLabel(mixer_row, text="Miksebord – lyd aktiv", text_color="#80d6a0", font=("Segoe UI",15,"bold"))
+    mixer_status.pack(side="left", padx=4, pady=12)
+
+    broadcast_panel = ctk.CTkFrame(home, fg_color="#20334B", corner_radius=12)
+    broadcast_panel.pack(fill="x", padx=16, pady=(0, 16))
+    broadcast_title = ctk.CTkLabel(broadcast_panel, text="Aktive broadcasts (0)", font=("Segoe UI", 16, "bold"))
+    broadcast_title.pack(anchor="w", padx=16, pady=8)
+    broadcast_list = ctk.CTkLabel(broadcast_panel, text="Ingen aktive broadcasts", justify="left", anchor="w", text_color="#aabbd0")
+    broadcast_list.pack(fill="x", padx=16, pady=(0, 12))
+
+    def format_time(seconds):
+        seconds = max(0, int(seconds))
+        return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+    def animate_player():
+        if closing.is_set():
+            return
+        playing = Musikk_Spilles
+        duration = song_duration
+        elapsed = min(duration, max(0, pygame.mixer.music.get_pos() / 1000)) if playing else 0
+        progress.set(elapsed / duration if playing and duration > 0 else 0)
+        timing.configure(text=f"{format_time(elapsed)}  /  {format_time(duration if playing else 0)}     |     {format_time(math.ceil(max(0, duration - elapsed)) if playing else 0)} igjen")
+        t = time.monotonic()
+        for i, bar in enumerate(bars):
+            h = 8 + 78 * (0.5 + 0.5 * math.sin(t*7 + i*0.85)) * (0.65 + 0.35*math.sin(t*3.1-i*0.6)**2) if playing else 8
+            equalizer.coords(bar,12+i*25,56-h/2,26+i*25,56+h/2)
+            equalizer.itemconfigure(bar,fill="#55b5ff" if playing else "#425773")
+        paused = spotify_paused.is_set()
+        muted = spotify_muted.is_set()
+        spotify_icon.itemconfigure(circle,fill="#f5c451" if paused else "#425773")
+        for item in (pause_left,pause_right):
+            spotify_icon.itemconfigure(item,state="normal" if paused else "hidden")
+        spotify_icon.itemconfigure(note,state="hidden" if paused else "normal")
+        spotify_status.configure(text="Spotify – pauset" if paused else "Spotify – dempet" if muted else "Spotify – ingen aktiv pause",text_color="#f5c451" if paused or muted else "#aabbd0")
+        window.after(50, animate_player)
+
+    audio = page("Lydkontroller"); af = form(audio)
+    song = field(af,"Sang",combo(af,sanger_liste)); vol = field(af,"Volum",combo(af,[i/10 for i in range(1,11)],"1.0"))
+    spotify = field(af,"Spotify",combo(af,["Stopp","Ikke Stopp"],"Stopp")); scene = field(af,"Scene",entry(af)); broadcast = field(af,"Broadcast",entry(af))
+    button(audio,"Start sang",lambda: logg(str(queue_song([song.get().strip(),True,float(vol.get()),spotify.get()=="Stopp",scene.get(),broadcast.get()]))))
+    button(audio,"Stopp sang",lambda: queue_song([None,False,1.0]))
+    button(audio,"Scan og spill sang",lambda: scan(lambda value: logg(str(spill_sang_fra_kort([database_path,value])))))
+    cards = page("Behandle database"); cf = form(cards)
+    cid=field(cf,"ID",entry(cf)); name=field(cf,"Navn",entry(cf)); csong=field(cf,"Sang",combo(cf,sanger_liste)); action=field(cf,"Funksjon",combo(cf,["Start","Stopp"],"Start")); cv=field(cf,"Volum",combo(cf,[i/10 for i in range(1,11)],"1.0")); sp=field(cf,"Spotify",combo(cf,["Stopp","Ikke Stopp"],"Stopp")); sc=field(cf,"Scene",entry(cf)); bc=field(cf,"Broadcast",entry(cf))
+    def save():
+        if not all(x.get().strip() for x in (cid,name,csong,sc,bc)):
+            raise ValueError("Fyll ut alle kortfeltene.")
+        logg(str(db.save_card(database_path,cid.get().strip(),name.get().strip(),csong.get().strip(),int(action.get()=="Start"),float(cv.get()),int(sp.get()=="Stopp"),sc.get().strip(),bc.get().strip())))
+    def show_db():
+        rows=db.Hent_tabell(database_path); dialog=ctk.CTkToplevel(window); dialog.title("Databasetabell"); dialog.geometry("950x450")
+        headers=["ID","KortID","KortNavn","Sang","Start","Volum","Stopp_spotify","Scene","Broadcast"]
+        table=ttk.Treeview(dialog,columns=headers,show="headings")
+        for h in headers: table.heading(h,text=h); table.column(h,width=110)
+        for row in rows: table.insert("","end",values=row)
+        scroll=ttk.Scrollbar(dialog,orient="horizontal",command=table.xview); table.configure(xscrollcommand=scroll.set); scroll.pack(side="bottom",fill="x")
+        vertical=ttk.Scrollbar(dialog,orient="vertical",command=table.yview); table.configure(yscrollcommand=vertical.set); vertical.pack(side="right",fill="y"); table.pack(fill="both",expand=True)
+    def set_id(value):
+        cid.delete(0,"end"); cid.insert(0,str(value))
+    button(cards,"Scan kort",lambda: scan(set_id)); button(cards,"Legg til kort",save)
+    button(cards,"Slett kort",lambda: logg(str(db.delete_card(database_path,cid.get().strip(),name.get().strip())))); button(cards,"Se database",show_db)
+    qlc=page("QLC+"); qf=form(qlc); channel=field(qf,"Kanalnavn",entry(qf)); val=field(qf,"Verdi (0–255)",entry(qf,"255"))
+    def send():
+        v=int(val.get());
+        if not 0<=v<=255: raise ValueError("Verdien må være mellom 0 og 255")
+        send_osc_til_qlc(channel.get(),v)
+    button(qlc,"Send signal",send)
+    settings=page("Innstillinger"); sf=form(settings)
+    for label,value in [("Server IP",hent_ip_adresse()),("Server port",serverPort),("Broadcast port",broadcastPort),("Lydklipp",path_til_lydklipp)]:
+        field(sf,label,ctk.CTkLabel(sf,text=str(value),wraplength=380,justify="left"))
+    def change(key,value):
+        globals()[key]=value; logg(f"{key} er nå: {value}")
+    for label,key in [("Bruk standard QLC+ scene","custom_qlc_input"),("Godta sang fra knapp","godta_knapp"),("Godta sang fra kort","godta_kort"),("Godta MP3-fil","godta_MP3")]:
+        cb=ctk.CTkCheckBox(settings,text=label); cb.select() if globals()[key] else cb.deselect(); cb.configure(command=lambda c=cb,k=key: change(k,bool(c.get()))); cb.pack(anchor="w",padx=20,pady=8)
+    default=field(sf,"Standard scene",entry(sf,custom_qlc_input_default)); change("sang_ferdig_qlc_input",default.get()); default.bind("<KeyRelease>",lambda e: change("sang_ferdig_qlc_input",default.get().strip()))
+    def manual():
+        content=Path(Funksjoner_beskrivelse).read_text(encoding="utf-8"); dialog=ctk.CTkToplevel(window); dialog.title("Client manual"); dialog.geometry("700x500"); t=ctk.CTkTextbox(dialog); t.pack(fill="both",expand=True); t.insert("end",content); t.configure(state="disabled")
+    button(settings,"Client manual",manual); button(settings,"Rediger config",open_config); button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp))
+    logs=page("Logg"); logview=ctk.CTkTextbox(logs,height=440); logview.pack(fill="both",expand=True,padx=12,pady=8); logview.configure(state="disabled")
+    ctk.CTkLabel(central,text="Siste hendelser").pack(anchor="w",padx=12); recent=ctk.CTkTextbox(central,height=100); recent.pack(fill="x",padx=12,pady=8); recent.configure(state="disabled")
+    history=[]
+    def unlock():
+        password=simpledialog.askstring("Passord","Skriv inn passord:",show="*",parent=window)
+        if password=="elektra": show(cards)
+        elif password is not None: messagebox.showwarning("Feil passord","Passordet er feil!",parent=window)
+    for label,w in [("Oversikt",home),("Lydkontroller",audio),("Database",cards),("QLC+",qlc),("Innstillinger",settings),("Logg",logs)]:
+        button(nav,label,unlock if w is cards else lambda w=w: show(w))
+    button(nav, "Avslutt", close).configure(fg_color="#C0392B",hover_color="#922B21")
+    def drain():
+        for _ in range(200):
+            try: kind,value=events.get_nowait()
+            except queue.Empty: break
+            if kind=="log":
+                logview.configure(state="normal"); logview.insert("end",value+"\n"); logview.see("end"); logview.configure(state="disabled")
+                history.append(value); del history[:-5]; recent.configure(state="normal"); recent.delete("1.0","end"); recent.insert("end","\n".join(reversed(history))); recent.configure(state="disabled")
+            elif kind == "broadcast":
+                message, state = value
+                if state == 1:
+                    active_broadcasts.add(str(message))
+                elif state == 0:
+                    active_broadcasts.discard(str(message))
+                broadcast_title.configure(text=f"Aktive broadcasts ({len(active_broadcasts)})")
+                broadcast_list.configure(text="\n".join(f"● {name} — Aktiv (1)" for name in sorted(active_broadcasts)) or "Ingen aktive broadcasts", text_color="#80d6a0" if active_broadcasts else "#aabbd0")
+            elif kind == "takeover":
+                active = value == 1
+                mixer_icon.itemconfigure(mixer_circle, fill="#f5c451" if active else "#80d6a0")
+                for item in mixer_controls:
+                    mixer_icon.itemconfigure(item, state="hidden" if active else "normal")
+                for item in [mixer_speaker, *mixer_cross]:
+                    mixer_icon.itemconfigure(item, state="normal" if active else "hidden")
+                mixer_status.configure(text="Miksebord – lyd kuttet" if active else "Miksebord – lyd aktiv", text_color="#f5c451" if active else "#80d6a0")
+            elif kind == "network":
+                ip, online = value
+                server_status.configure(text=f"● Aktiv\n{ip}:{serverPort}")
+                network_status.configure(text="● Tilkoblet" if online else "● Ingen kontakt", text_color="#80d6a0" if online else "#f08080")
+            elif kind=="songs":
+                for c in (song,csong): c.configure(values=value)
+            elif kind=="scan":
+                scan_busy[0]=False; token,callback,result,error=value
+                if token["active"]:
+                    token["active"]=False
+                    if error or not result: messagebox.showwarning("Skanning",error or "Ingen ID funnet",parent=window)
+                    else: safe(lambda: callback(result))
+        status.configure(text=f"Spiller: {gjeldende_sang}" if Musikk_Spilles else "Ingen lydklipp spilles")
+        if not closing.is_set(): window.after(100,drain)
+    for child in window.winfo_children():
+        if child is not central: child.destroy()
+    central.pack(fill="both",expand=True,padx=16,pady=16); show(home); window.after(100,drain); window.after(50,animate_player)
+    for target,label in [(network_monitor,"Nettverk"),(Server,"Server"),(musikkspiller,"Musikkspiller"),(QLC_pluss_manager,"QLC+ Manager")]: threading.Thread(target=target,name=label,daemon=True).start()
+
+closing=threading.Event()
+serverSocket=None
+if __name__ == "__main__":
+    ctk.set_appearance_mode("dark"); ctk.set_default_color_theme("blue")
+    window = ctk.CTk()
+    window.title("Kontoret Server")
+    window.configure(fg_color="#101c2a")
+    window.after(200, lambda: window.state("zoomed"))
+    window.bind("<Escape>", lambda e: window.attributes("-fullscreen", False))
+    try: window.iconbitmap(os.path.join(RESOURCE_DIR,Icon))
+    except Exception: pass
+    def close():
+        global stopp_musikk
+        closing.set(); stopp_musikk=True
+        if serverSocket is not None: serverSocket.close()
+        window.destroy()
+    window.protocol("WM_DELETE_WINDOW",close)
+    startup=ctk.CTkFrame(window,fg_color="#20334B"); startup.pack(padx=40,pady=60,fill="x")
+    ctk.CTkLabel(startup,text="Kontoret Server",font=("Segoe UI",30,"bold")).pack(pady=20)
+    fields=[]
+    for label,value in [("Server port",serverPort),("QLC+ Server IP",QLC_IP),("QLC+ Server port",QLC_port),("Broadcast port",broadcastPort)]:
+        row=ctk.CTkFrame(startup,fg_color="transparent"); row.pack(fill="x",padx=30,pady=8); ctk.CTkLabel(row,text=label,width=180,anchor="w").pack(side="left"); e=ctk.CTkEntry(row); e.insert(0,str(value)); e.pack(side="left",fill="x",expand=True); fields.append(e)
+    def start():
+        global serverPort,QLC_IP,QLC_port,broadcastPort
+        try:
+            serverPort,QLC_IP,QLC_port,broadcastPort=int(fields[0].get()),fields[1].get().strip(),int(fields[2].get()),int(fields[3].get())
+            if not all(1<=p<=65535 for p in (serverPort,QLC_port,broadcastPort)): raise ValueError("Ugyldig port")
+            main(window)
+        except Exception as e:
+            if serverSocket is not None: serverSocket.close()
+            messagebox.showerror("Oppstartsfeil",str(e),parent=window)
+    ctk.CTkButton(startup,text="Start server",command=start,height=40).pack(pady=25); window.mainloop()
