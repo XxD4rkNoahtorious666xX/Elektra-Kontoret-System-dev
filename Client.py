@@ -21,7 +21,7 @@ import les_fra_esp as esp
 
 
 #servernavn
-serverName = "192.168.68.102"
+serverName = "192.168.68.100"
 
 #serverport
 serverPort = 12000
