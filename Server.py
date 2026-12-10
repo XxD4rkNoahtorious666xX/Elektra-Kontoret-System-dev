@@ -652,7 +652,7 @@ def main(window):
     audio = page("Lydkontroller"); af = form(audio)
     song = field(af,"Sang",combo(af,sanger_liste)); vol = field(af,"Volum",combo(af,[i/10 for i in range(1,11)],"1.0"))
     spotify = field(af,"Spotify",combo(af,["Stopp","Ikke Stopp"],"Stopp")); scene = field(af,"Scene",entry(af)); broadcast = field(af,"Broadcast",entry(af))
-    button(audio,"Start sang",lambda: logg(str(queue_song([song.get().strip(),True,float(vol.get()),spotify.get()=="Stopp",scene.get(),broadcast.get()]))))
+    button(audio,"Start sang",lambda: queue_song([song.get().strip(),True,float(vol.get()),spotify.get()=="Stopp",scene.get(),broadcast.get()]))
     button(audio,"Stopp sang",lambda: queue_song([None,False,1.0]))
     button(audio,"Scan og spill sang",lambda: scan(lambda value: logg(str(spill_sang_fra_kort([database_path,value])))))
     cards = page("Behandle database"); cf = form(cards)
@@ -699,7 +699,7 @@ def main(window):
         elif password is not None: messagebox.showwarning("Feil passord","Passordet er feil!",parent=window)
     for label,w in [("Oversikt",home),("Lydkontroller",audio),("Database",cards),("QLC+",qlc),("Innstillinger",settings),("Logg",logs)]:
         button(nav,label,unlock if w is cards else lambda w=w: show(w))
-    button(nav, "Avslutt", close).configure(fg_color="#C0392B",hover_color="#922B21")
+    
     def drain():
         for _ in range(200):
             try: kind,value=events.get_nowait()
