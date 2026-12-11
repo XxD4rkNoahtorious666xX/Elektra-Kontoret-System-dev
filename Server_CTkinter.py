@@ -14,14 +14,13 @@ import os
 import ctypes
 import glob
 from pathlib import Path
+from pythonosc.udp_client import SimpleUDPClient
 import subprocess
-import shutil
 
 import les_fra_esp as esp
 import database as db
 import sys
 import importlib.util
-from QLC_Manager import QLCManager
 
 #henter config
 if getattr(sys, "frozen", False):
@@ -67,7 +66,6 @@ serverPort = con.serverPort
 #komunikasjon med QLC+
 QLC_IP = con.QLC_IP
 QLC_port = con.QLC_port
-QLC_web_port = int(getattr(con, "QLC_web_port", 9999))
 
 #broadcast port
 broadcastPort = con.broadcast_port
@@ -104,6 +102,7 @@ godta_MP3 = False
 custom_qlc_input = True
 
 sang_queue = queue.Queue()
+scene_queue = queue.Queue()
 
 logg_lock = threading.Lock()
 
@@ -112,7 +111,7 @@ RESOURCE_DIR = getattr(sys, "_MEIPASS", CONFIG_DIR)
 
 
 import customtkinter as ctk
-from tkinter import messagebox, simpledialog, ttk, Canvas, filedialog
+from tkinter import messagebox, simpledialog, ttk, Canvas
 try:
     app_id = "elektra.kontoret.server"  # Kan være hva som helst, men bør være unik for appen
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
@@ -143,37 +142,6 @@ def main(window):
     # Lag full sti til funksjoner-filen
     Funksjoner_beskrivelse = os.path.join(RESOURCE_DIR, "Funksjoner_manual.txt")
 
-    def open_qlc():
-        exe = shutil.which("qlcplus.exe")
-        if not exe:
-            for folder in [
-                r"C:\QLC+",
-                r"C:\Program Files\QLC+",
-                r"C:\Program Files (x86)\QLC+"
-            ]:
-                candidate = os.path.join(folder, "qlcplus.exe")
-                if os.path.isfile(candidate):
-                    exe = candidate
-                    break
-        if exe:
-            try:
-                prosjektfil = filedialog.askopenfilename(
-                    parent=window,
-                    title="Velg QLC+ prosjekt",
-                    filetypes=[("QLC+ prosjekt", "*.qxw")]
-                )
-                if not prosjektfil:
-                    return
-                subprocess.Popen([exe, "-k", "-w", "-o", prosjektfil])
-                logg(f"QLC+ startet i Kiosk Mode og Web Mode: {prosjektfil}")
-
-            except Exception as e:
-                logg(f"Kunne ikke starte QLC+: {e}")
-                messagebox.showerror("QLC+", str(e))
-        else:
-            logg("Fant ikke QLC+")
-            messagebox.showerror("QLC+", "Fant ikke QLC+.")
-
     def oppdater_sanger():
         global sanger_liste
         sanger_liste = []
@@ -191,7 +159,7 @@ def main(window):
                 volume_interface = session.SimpleAudioVolume
                 volume = volume_interface.GetMasterVolume()  # Henter volumet
                 return volume
-        logg(f"Spotify Volum ble ikke funnet.", ULG)
+        logg(f"[{threading.current_thread().name}] Spotify Volum ble ikke funnet.", ULG)
         return None
 
     def set_all_spotify_volumes(level):  # nivå fra 0.0 til 1.0
@@ -204,11 +172,11 @@ def main(window):
             if process and "spotify" in process.name().lower():
                 session.SimpleAudioVolume.SetMasterVolume(level, None)
         
-                logg(f"Volum satt til {int(level * 100)}% for: {display_name or process.name()}", ULG)
+                logg(f"[{threading.current_thread().name}] Volum satt til {int(level * 100)}% for: {display_name or process.name()}", ULG)
                 funnet = True
 
         if not funnet:
-            logg(f"Fant ingen Spotify-sesjoner.", ULG)
+            logg(f"[{threading.current_thread().name}] Fant ingen Spotify-sesjoner.", ULG)
 
     def spotify_is_running():
         sessions = AudioUtilities.GetAllSessions()
@@ -253,7 +221,7 @@ def main(window):
             events.put(("broadcast", (message, value)))
         if message == "Takeover":
             events.put(("takeover", value))
-        logg(f"Sendte broadcast melding: {payload}", ULG)
+        logg(f"[{threading.current_thread().name}] Sendte broadcast melding: {payload}", ULG)
 
     def finnes_sang(sangnavn):
         #Sjekker om sangfilen finnes i mappen
@@ -261,17 +229,13 @@ def main(window):
         if os.path.isfile(full_path):
             return True
         else:
-            logg(f"Sangfilen '{sangnavn}.mp3' finnes ikke i path: {full_path}", ULG)
+            logg(f"[{threading.current_thread().name}] Sangfilen '{sangnavn}.mp3' finnes ikke i path: {full_path}", ULG)
             return False
         
-    manager = QLCManager(QLC_IP, QLC_port, QLC_web_port, lambda msg: logg(msg))
-
     def send_osc_til_qlc(navn, value):
-        future = manager.submit('osc', navn, value)
-        def report(f):
-            if f.exception(): logg(f'QLC+ OSC feil: {f.exception()}')
-        future.add_done_callback(report)
-
+        logg(f"[{threading.current_thread().name}] Sender [{navn}, {value}] til QLC+ (Server: {QLC_IP}, port: {QLC_port})", ULG)
+        SimpleUDPClient(QLC_IP, QLC_port).send_message(navn, value)
+            
     def play_clip(data):
         nonlocal song_duration
         global stopp_musikk
@@ -284,24 +248,7 @@ def main(window):
         volume = None
         was_spotify_running = False
         takeover = False
-        saved_qlc = False
-        scene = str(data[4] or "").strip()
         try:
-            if closing.is_set():
-                return
-            gjeldende_sang = data[0]
-            Musikk_Spilles = True
-            if scene:
-
-
-                try:
-                    saved_qlc = True
-                    manager.submit('begin', scene).result()
-                except Exception as e:
-                    logg(f"QLC+: Scene kunne ikke klargjøres: {e}", ULG)
-                    return
-            if stopp_musikk or closing.is_set():
-                return
             broadcast_message("Takeover", 1)
             takeover = True
             broadcast_message(data[5], 1)
@@ -317,6 +264,7 @@ def main(window):
             pygame.mixer.music.set_volume(data[2])
             pygame.mixer.music.play()
             Musikk_Spilles = True
+            scene_queue.put([data[4], 255])
             while pygame.mixer.music.get_busy():
                 if stopp_musikk or closing.is_set():
                     break
@@ -326,6 +274,10 @@ def main(window):
                 time.sleep(0.1)
         finally:
             pygame.mixer.music.stop()
+            Musikk_Spilles = False
+            gjeldende_sang = None
+            song_duration = 0.0
+            stopp_musikk = False
             try:
                 if data[3]:
                     if volume is not None:
@@ -336,21 +288,12 @@ def main(window):
                 spotify_paused.clear()
                 spotify_muted.clear()
                 pythoncom.CoUninitialize()
-                try:
-                    if takeover:
+                if takeover:
+                    try:
                         broadcast_message("Takeover", 0)
                         broadcast_message(data[5], 0)
-                finally:
-                    try:
-                        if saved_qlc:
-                            manager.submit('restore').result()
-                    except Exception as e:
-                        logg(f"QLC+: Gjenoppretting mislyktes: {e}", ULG)
                     finally:
-                        Musikk_Spilles = False
-                        gjeldende_sang = None
-                        song_duration = 0.0
-                        stopp_musikk = False
+                        scene_queue.put([sang_ferdig_qlc_input if custom_qlc_input else data[4], 255])
 
     def queue_song(sentence):
         global stopp_musikk
@@ -367,7 +310,7 @@ def main(window):
                     
         elif Musikk_Spilles == True and (sentence[0] == gjeldende_sang or sentence[0] == None):
             if sentence[1] == False:
-                logg(f"Sang Stoppes", ULG)
+                logg(f"[{threading.current_thread().name}] Sang Stoppes", ULG)
                 stopp_musikk = True
                 return 3
             
@@ -377,7 +320,7 @@ def main(window):
         if sentence[0] == None:
             return 2
 
-        logg(f"Sang: {sentence[0]} kunne ikke spilles", ULG)
+        logg(f"[{threading.current_thread().name}] Sang: {sentence[0]} kunne ikke spilles", ULG)
         return 2
 
     def spill_sang_fra_kort(parametre):
@@ -410,7 +353,7 @@ def main(window):
                 mottatt += len(chunk)
         oppdater_sanger()
         events.put(("songs", list(sanger_liste)))
-        logg(f"Mottok MP3-fil: {filnavn}, lagrer som: {full_sti}", ULG)
+        logg(f"[{threading.current_thread().name}] Mottok MP3-fil: {filnavn}, lagrer som: {full_sti}", ULG)
         
         return f"MP3-fil mottatt og lagret"
 
@@ -470,9 +413,18 @@ def main(window):
             send_osc_til_qlc(parametre[0], parametre[1])
             return True
             
+    def aktiver_input_i_QLC(input, value):
+        client = SimpleUDPClient(QLC_IP, QLC_port)
+        if input:
+            logg(f"[{threading.current_thread().name}] Sender: [{input}, {value}] til QLC+ via OSC", ULG)
+            client.send_message(input, value)
+
+
+
+
     def Server():
         while True:
-            logg(f"Ready to receive", ULG)
+            logg(f"[{threading.current_thread().name}] Ready to receive", ULG)
 
             try:
                 connectionSocket, addr = serverSocket.accept()
@@ -495,18 +447,23 @@ def main(window):
     def musikkspiller():
         while True:
             melding = sang_queue.get()  # Venter til noe legges i køa
-            logg(f"Spiller sang med parametre: {melding}", ULG)
+            logg(f"[{threading.current_thread().name}] Spiller sang med parametre: {melding}", ULG)
             
-            if closing.is_set():
-                break
             if melding[1] == True:
-                logg(f"Spiller Lydklipp: {SongToPath(melding[0])}", ULG)
+                logg(f"[{threading.current_thread().name}] Spiller Lydklipp: {SongToPath(melding[0])}", ULG)
 
                 try:
                     play_clip(melding)
                 except Exception as e:
-                    logg(f"Feil ved avspilling: {e}", ULG)
+                    logg(f"[{threading.current_thread().name}] Feil ved avspilling: {e}", ULG)
 
+    def QLC_pluss_manager():
+        while True:
+            input = scene_queue.get()
+            try:
+                aktiver_input_i_QLC(input[0], input[1])
+            except Exception as e:
+                logg(f"QLC+ feil: {e}", ULG)
     def hent_ip_adresse():
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -537,8 +494,7 @@ def main(window):
     events = queue.Queue()
     ULG = None
     def logg(melding, _=None):
-        thread_navn = threading.current_thread().name
-        events.put(("log", f"{datetime.now():%H:%M:%S}; [{thread_navn}] {melding}"))
+        events.put(("log", f"{datetime.now():%H:%M:%S}; {melding}"))
 
     def safe(fn):
         try:
@@ -717,61 +673,20 @@ def main(window):
         cid.delete(0,"end"); cid.insert(0,str(value))
     button(cards,"Scan kort",lambda: scan(set_id)); button(cards,"Legg til kort",save)
     button(cards,"Slett kort",lambda: logg(str(db.delete_card(database_path,cid.get().strip(),name.get().strip())))); button(cards,"Se database",show_db)
-    qlc = page("QLC+")
-    qlc_cards = ctk.CTkFrame(qlc, fg_color="transparent")
-    qlc_cards.pack(fill="x", padx=16, pady=8)
-    def qlc_card(index, heading, initial, detail):
-        qlc_cards.grid_columnconfigure(index, weight=1, uniform="qlc")
-        frame = ctk.CTkFrame(qlc_cards, fg_color="#20334B", corner_radius=12)
-        frame.grid(row=0, column=index, sticky="nsew", padx=4)
-        ctk.CTkLabel(frame, text=heading, font=("Segoe UI", 14, "bold")).pack(pady=(12,4))
-        value = ctk.CTkLabel(frame, text=initial, font=("Segoe UI", 19, "bold"), wraplength=180)
-        value.pack(padx=8, pady=4)
-        ctk.CTkLabel(frame, text=detail, text_color="#aabbd0", wraplength=180).pack(padx=8,pady=(0,12))
-        return value
-    qlc_connection = qlc_card(0, "Tilkobling", "Kobler til …", f"{manager.host}:{manager.web_port}")
-    qlc_latency = qlc_card(1, "Responstid", "—", "Statusrunde via WebSocket")
-    button(qlc, "Åpne QLC+ (kiosk + Web)", open_qlc)
-    qlc_phase = qlc_card(2, "QLC Manager", "Starter", "Dedikert tråd")
-    qf = form(qlc)
-    ctk.CTkLabel(qf, text="Manuell QLC-kontroll", font=("Segoe UI",18,"bold")).grid(row=0,column=0,columnspan=2,sticky="w",padx=12,pady=12)
-    field(qf,"IP-adresse",ctk.CTkLabel(qf,text=manager.host,anchor="w"))
-    field(qf,"OSC-port (UDP)",ctk.CTkLabel(qf,text=str(manager.osc_port),anchor="w"))
-    channel = field(qf,"Kanalnavn",entry(qf))
-    val = field(qf,"Verdi (0–255)",entry(qf,"255"))
+    qlc=page("QLC+"); qf=form(qlc); channel=field(qf,"Kanalnavn",entry(qf)); val=field(qf,"Verdi (0–255)",entry(qf,"255"))
     def send():
-        v = int(val.get())
-        if not 0 <= v <= 255: raise ValueError("Verdien må være mellom 0 og 255")
-        name = channel.get().strip()
-        if not name: raise ValueError("Oppgi kanalnavn")
-        send_osc_til_qlc(name,v)
-    ctk.CTkButton(qf,text="Send OSC-signal",command=lambda: safe(send)).grid(row=qf.grid_size()[1],column=0,columnspan=2,sticky="ew",padx=12,pady=12)
-    qlog_frame = ctk.CTkFrame(qlc, fg_color="#20334B", corner_radius=12)
-    qlog_frame.pack(fill="both", expand=True, padx=16, pady=12)
-    ctk.CTkLabel(qlog_frame,text="QLC+ hendelseslogg",font=("Segoe UI",18,"bold")).pack(anchor="w",padx=12,pady=12)
-    qlc_log = ctk.CTkTextbox(qlog_frame,height=260,fg_color="#182536")
-    qlc_log.pack(fill="both",expand=True,padx=12,pady=(0,12))
-    qlc_log.configure(state="disabled")
-    qlc_history = []
-    def update_qlc_status():
-        if closing.is_set(): return
-        latency = manager.latency_ms
-        connected = manager.ws is not None
-        qlc_connection.configure(text="● Tilkoblet" if connected else "● Frakoblet",text_color="#80d6a0" if connected else "#f08080")
-        qlc_latency.configure(text=f"{latency:.1f} ms" if connected and latency is not None else "—")
-        alive = manager.thread.is_alive()
-        phase = manager.phase if alive else "Stoppet"
-        qlc_phase.configure(text=phase,text_color="#80d6a0" if phase in ("Overvåker","Scene aktiv") else "#f08080" if phase in ("Feil","Stoppet") else "#f5c451")
-        window.after(200,update_qlc_status)
-    window.after(200,update_qlc_status)
+        v=int(val.get());
+        if not 0<=v<=255: raise ValueError("Verdien må være mellom 0 og 255")
+        send_osc_til_qlc(channel.get(),v)
+    button(qlc,"Send signal",send)
     settings=page("Innstillinger"); sf=form(settings)
     for label,value in [("Server IP",hent_ip_adresse()),("Server port",serverPort),("Broadcast port",broadcastPort),("Lydklipp",path_til_lydklipp)]:
         field(sf,label,ctk.CTkLabel(sf,text=str(value),wraplength=380,justify="left"))
     def change(key,value):
         globals()[key]=value; logg(f"{key} er nå: {value}")
-    for label,key in [("Godta sang fra knapp","godta_knapp"),("Godta sang fra kort","godta_kort"),("Godta MP3-fil","godta_MP3")]:
+    for label,key in [("Bruk standard QLC+ scene","custom_qlc_input"),("Godta sang fra knapp","godta_knapp"),("Godta sang fra kort","godta_kort"),("Godta MP3-fil","godta_MP3")]:
         cb=ctk.CTkCheckBox(settings,text=label); cb.select() if globals()[key] else cb.deselect(); cb.configure(command=lambda c=cb,k=key: change(k,bool(c.get()))); cb.pack(anchor="w",padx=20,pady=8)
-    field(sf,"QLC+ avslutning",ctk.CTkLabel(sf,text="Gjenopprett tidligere tilstand"))
+    default=field(sf,"Standard scene",entry(sf,custom_qlc_input_default)); change("sang_ferdig_qlc_input",default.get()); default.bind("<KeyRelease>",lambda e: change("sang_ferdig_qlc_input",default.get().strip()))
     def manual():
         content=Path(Funksjoner_beskrivelse).read_text(encoding="utf-8"); dialog=ctk.CTkToplevel(window); dialog.title("Client manual"); dialog.geometry("700x500"); t=ctk.CTkTextbox(dialog); t.pack(fill="both",expand=True); t.insert("end",content); t.configure(state="disabled")
     button(settings,"Client manual",manual); button(settings,"Rediger config",open_config); button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp))
@@ -790,15 +705,6 @@ def main(window):
             try: kind,value=events.get_nowait()
             except queue.Empty: break
             if kind=="log":
-                if "QLC+" in value:
-                    qlc_history.append(value)
-                    qlc_log.configure(state="normal")
-                    qlc_log.insert("end",value+"\n")
-                    if len(qlc_history)>500:
-                        qlc_history.pop(0)
-                        qlc_log.delete("1.0","2.0")
-                    qlc_log.see("end")
-                    qlc_log.configure(state="disabled")
                 logview.configure(state="normal"); logview.insert("end",value+"\n"); logview.see("end"); logview.configure(state="disabled")
                 history.append(value); del history[:-5]; recent.configure(state="normal"); recent.delete("1.0","end"); recent.insert("end","\n".join(reversed(history))); recent.configure(state="disabled")
             elif kind == "broadcast":
@@ -834,19 +740,10 @@ def main(window):
     for child in window.winfo_children():
         if child is not central: child.destroy()
     central.pack(fill="both",expand=True,padx=16,pady=16); show(home); window.after(100,drain); window.after(50,animate_player)
-    global music_thread, qlc_manager
-    qlc_manager = manager
-    manager.start()
-    for target,label in [(network_monitor,"Nettverk"),(Server,"Server"),(musikkspiller,"Musikkspiller")]:
-        worker = threading.Thread(target=target,name=label,daemon=(target != musikkspiller))
-        if target == musikkspiller:
-            music_thread = worker
-        worker.start()
+    for target,label in [(network_monitor,"Nettverk"),(Server,"Server"),(musikkspiller,"Musikkspiller"),(QLC_pluss_manager,"QLC+ Manager")]: threading.Thread(target=target,name=label,daemon=True).start()
 
 closing=threading.Event()
 serverSocket=None
-music_thread=None
-qlc_manager=None
 if __name__ == "__main__":
     ctk.set_appearance_mode("dark"); ctk.set_default_color_theme("blue")
     window = ctk.CTk()
@@ -860,26 +757,18 @@ if __name__ == "__main__":
         global stopp_musikk
         closing.set(); stopp_musikk=True
         if serverSocket is not None: serverSocket.close()
-        sang_queue.put([None, False])
-        def wait_for_music():
-            if music_thread is not None and music_thread.is_alive():
-                window.after(100, wait_for_music)
-            else:
-                if qlc_manager is not None:
-                    qlc_manager.submit('close')
-                window.destroy()
-        wait_for_music()
+        window.destroy()
     window.protocol("WM_DELETE_WINDOW",close)
     startup=ctk.CTkFrame(window,fg_color="#20334B"); startup.pack(padx=40,pady=60,fill="x")
     ctk.CTkLabel(startup,text="Kontoret Server",font=("Segoe UI",30,"bold")).pack(pady=20)
     fields=[]
-    for label,value in [("Server port",serverPort),("QLC+ Server IP",QLC_IP),("QLC+ OSC-port",QLC_port),("QLC+ Web-port",QLC_web_port),("Broadcast port",broadcastPort)]:
+    for label,value in [("Server port",serverPort),("QLC+ Server IP",QLC_IP),("QLC+ Server port",QLC_port),("Broadcast port",broadcastPort)]:
         row=ctk.CTkFrame(startup,fg_color="transparent"); row.pack(fill="x",padx=30,pady=8); ctk.CTkLabel(row,text=label,width=180,anchor="w").pack(side="left"); e=ctk.CTkEntry(row); e.insert(0,str(value)); e.pack(side="left",fill="x",expand=True); fields.append(e)
     def start():
-        global serverPort,QLC_IP,QLC_port,QLC_web_port,broadcastPort
+        global serverPort,QLC_IP,QLC_port,broadcastPort
         try:
-            serverPort,QLC_IP,QLC_port,QLC_web_port,broadcastPort=int(fields[0].get()),fields[1].get().strip(),int(fields[2].get()),int(fields[3].get()),int(fields[4].get())
-            if not all(1<=p<=65535 for p in (serverPort,QLC_port,QLC_web_port,broadcastPort)): raise ValueError("Ugyldig port")
+            serverPort,QLC_IP,QLC_port,broadcastPort=int(fields[0].get()),fields[1].get().strip(),int(fields[2].get()),int(fields[3].get())
+            if not all(1<=p<=65535 for p in (serverPort,QLC_port,broadcastPort)): raise ValueError("Ugyldig port")
             main(window)
         except Exception as e:
             if serverSocket is not None: serverSocket.close()
