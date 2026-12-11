@@ -5,7 +5,7 @@ a = Analysis(
     ['Server.py'],
     pathex=[],
     binaries=[],
-    datas=[('ElektraLogo-01.ico', '.'), ('Funksjoner_manual.txt', '.')],
+    datas=[('ElektraLogo-01.ico', '.'), ('Funksjoner_manual.txt', '.'), ('QLC_Dokumentasjon.pdf', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

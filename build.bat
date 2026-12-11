@@ -3,7 +3,7 @@ cd /d "%~dp0"
 
 echo Bygger Kontoret Server...
 
-python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Kontoret Server" --icon "ElektraLogo-01.ico" --version-file "version.txt" --add-data "ElektraLogo-01.ico;." --add-data "Funksjoner_manual.txt;." Server.py
+python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Kontoret Server" --icon "ElektraLogo-01.ico" --version-file "version.txt" --add-data "ElektraLogo-01.ico;." --add-data "Funksjoner_manual.txt;." --add-data "QLC_Dokumentasjon.pdf;." Server.py
 
 if errorlevel 1 goto error
 

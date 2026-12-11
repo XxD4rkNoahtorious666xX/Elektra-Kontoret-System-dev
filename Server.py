@@ -144,6 +144,9 @@ def main(window):
     Funksjoner_beskrivelse = os.path.join(RESOURCE_DIR, "Funksjoner_manual.txt")
 
     def open_qlc():
+        if Musikk_Spilles:
+            messagebox.showwarning("QLC+", "Vent til sangen er ferdig.", parent=window)
+            return
         exe = shutil.which("qlcplus.exe")
         if not exe:
             for folder in [
@@ -165,6 +168,7 @@ def main(window):
                 if not prosjektfil:
                     return
                 subprocess.Popen([exe, "-k", "-w", "-o", prosjektfil])
+                manager.submit("project", prosjektfil)
                 logg(f"QLC+ startet i Kiosk Mode og Web Mode: {prosjektfil}")
 
             except Exception as e:
@@ -173,6 +177,10 @@ def main(window):
         else:
             logg("Fant ikke QLC+")
             messagebox.showerror("QLC+", "Fant ikke QLC+.")
+
+    def open_qlc_documentation():
+        path = os.path.join(RESOURCE_DIR, "QLC_Dokumentasjon.pdf")
+        os.startfile(path)
 
     def oppdater_sanger():
         global sanger_liste
@@ -291,15 +299,15 @@ def main(window):
                 return
             gjeldende_sang = data[0]
             Musikk_Spilles = True
-            if scene:
-
-
+            if scene and manager.ws is not None:
                 try:
                     saved_qlc = True
-                    manager.submit('begin', scene).result()
+                    deadline = time.monotonic() + 3.0
+                    manager.submit('begin', scene, deadline).result(timeout=3.0)
                 except Exception as e:
-                    logg(f"QLC+: Scene kunne ikke klargjøres: {e}", ULG)
-                    return
+                    logg(f"QLC+: Scene kunne ikke klargjøres ({e or 'tidsavbrudd'}). Spiller sang uten å vente på QLC+.", ULG)
+            elif scene:
+                logg("QLC+: Frakoblet. Spiller sang uten lysstyring.", ULG)
             if stopp_musikk or closing.is_set():
                 return
             broadcast_message("Takeover", 1)
@@ -343,7 +351,7 @@ def main(window):
                 finally:
                     try:
                         if saved_qlc:
-                            manager.submit('restore').result()
+                            manager.submit('restore')
                     except Exception as e:
                         logg(f"QLC+: Gjenoppretting mislyktes: {e}", ULG)
                     finally:
@@ -731,10 +739,10 @@ def main(window):
         return value
     qlc_connection = qlc_card(0, "Tilkobling", "Kobler til …", f"{manager.host}:{manager.web_port}")
     qlc_latency = qlc_card(1, "Responstid", "—", "Statusrunde via WebSocket")
-    button(qlc, "Åpne QLC+ (kiosk + Web)", open_qlc)
+    button(qlc, "Åpne QLC+ prosjekt (Kiosk + Web)", open_qlc)
     qlc_phase = qlc_card(2, "QLC Manager", "Starter", "Dedikert tråd")
     qf = form(qlc)
-    ctk.CTkLabel(qf, text="Manuell QLC-kontroll", font=("Segoe UI",18,"bold")).grid(row=0,column=0,columnspan=2,sticky="w",padx=12,pady=12)
+    ctk.CTkLabel(qf, text="Manuell OSC-kontroll", font=("Segoe UI",18,"bold")).grid(row=0,column=0,columnspan=2,sticky="w",padx=12,pady=12)
     field(qf,"IP-adresse",ctk.CTkLabel(qf,text=manager.host,anchor="w"))
     field(qf,"OSC-port (UDP)",ctk.CTkLabel(qf,text=str(manager.osc_port),anchor="w"))
     channel = field(qf,"Kanalnavn",entry(qf))
@@ -774,7 +782,8 @@ def main(window):
     field(sf,"QLC+ avslutning",ctk.CTkLabel(sf,text="Gjenopprett tidligere tilstand"))
     def manual():
         content=Path(Funksjoner_beskrivelse).read_text(encoding="utf-8"); dialog=ctk.CTkToplevel(window); dialog.title("Client manual"); dialog.geometry("700x500"); t=ctk.CTkTextbox(dialog); t.pack(fill="both",expand=True); t.insert("end",content); t.configure(state="disabled")
-    button(settings,"Client manual",manual); button(settings,"Rediger config",open_config); button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp))
+    button(settings,"Client manual",manual); button(settings, "QLC+ dokumentasjon", open_qlc_documentation); button(settings,"Rediger config",open_config); button(settings,"Åpne lydklippmappe",lambda: os.startfile(path_til_lydklipp))
+    
     logs=page("Logg"); logview=ctk.CTkTextbox(logs,height=440); logview.pack(fill="both",expand=True,padx=12,pady=8); logview.configure(state="disabled")
     ctk.CTkLabel(central,text="Siste hendelser").pack(anchor="w",padx=12); recent=ctk.CTkTextbox(central,height=100); recent.pack(fill="x",padx=12,pady=8); recent.configure(state="disabled")
     history=[]

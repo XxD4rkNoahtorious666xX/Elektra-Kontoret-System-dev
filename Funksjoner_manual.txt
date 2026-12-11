@@ -57,11 +57,11 @@ Beskrivelse av funksjoner
         start/stopp (bool): Beskriver om lydfila skal starte eller stoppe, True = start
         volum (float): Lydvolumet lydfila skal spilles med. Hvor 0.0 er 0% og 1.0 er 100%
         pause_spotify (bool): Beskriver om server skal pause spotify mens fila spilles
-        scene (string): Beskriver hvilke QLC+ input serveren samhandler med via OSC
-        broadcast (string): denne meldingen broadcastes på subnettet når sang starter og slutter
+        scene (string): Beskriver hvilket QLC+ input som skal være aktivt under avspilling av sang
+        broadcast (string): Navnet på broadcast-meldingen som sendes på det lokale subnettet ved start og avslutning av avspillingen.
 
     Eks:
-        ["spill_sang", ["Vanilla_Ice_17sek", True, 0.5, True, button1, broadcast1] ]
+        ["spill_sang", ["Vanilla_Ice_17sek", True, 0.5, True, "button1", "broadcast1"] ]
         Denne starter lydfila Vanilla_Ice_17sek med 50% volum, pauser spotify så lenge fila spiller,
         aktiverer button1 signalet i QLC+ og broadcaster meldingen: broadcast1 til det lokale subnettet.
 
@@ -72,16 +72,22 @@ Beskrivelse av funksjoner
         Et misslykket forsøk på å stoppe en sangen som spilles: 4
 
     Note:
-        En sentence med filnavn: None, altås: ["", False, 0.5, True, button1], kan stoppe alle sanger.
-        Dersom en sentence har et filnavn, eks: ["Vanilla_Ice_17sek", False, 0.5, True, button1, broadcast1], kan 
-        den KUN stoppe sanger med samme filnavn. Det vil også sendes et signal til button1 ved avsluttning
+        En sentence med filnavn: None, altås: ["", False, 0.5, True, "button1", "broadcast1"], kan stoppe alle sanger.
+        Dersom en sentence har et filnavn, eks: ["Vanilla_Ice_17sek", False, 0.5, True, "button1", "broadcast1"], kan 
+        den KUN stoppe sanger med samme filnavn.
 
         For at server skal kunne spille lydfila må den ligge i riktig mappe.
         Path til korrekt mappe er oppgitt på innstillinger-siden i server UI.
 
         meldingen som broadcastes sendes i form av en liste [melding, bool], denne sendes TO ganger,
-        første gang når sangen skal starte og andre gang når den er ferdig. Melding i listen
-        er en valgt string. bool er True ved første forsendelse og False ved andre forsendelse.
+        første gang når sangen starter og andre gang når den er ferdig. Meldingen i listen
+        er den valgte stringen. bool er True ved første forsendelse og False ved andre forsendelse.
+
+        Tilstandene til knapper og slidere i QLC+ lagres før aktive lysfunksjoner deaktiveres og valgt scene aktiveres. 
+        Når avspillingen avsluttes, forsøker serveren å gjenopprette de tidligere tilstandene.
+        Flash-knapper inngår ikke i lagring og gjenoppretting av tilstander dersom de er korrekt identifisert av serveren.
+        QLC+ må være startet i web-modus for at lagring og gjenoppretting av tilstander skal fungere.
+        Dersom QLC+ ikke er tilgjengelig, vil serveren fortsatt forsøke å spille lydklippet.
 
 
 
@@ -98,11 +104,11 @@ Beskrivelse av funksjoner
         start/stopp (bool): Beskriver om lydfila skal starte eller stoppe, True = start
         volum (float): Beskriver lydvolumet lydfila skal spilles med, 0.0 = 0% og 1.0 = 100%
         stopp_spotify (bool): Beskriver om spotify skal pauses mens lydfila spilles, True = spotify stoppes
-        scene (string): Beskriver hvilke QLC+ input serveren samhandler med via OSC
-        broadcast (string): denne meldingen broadcastes på subnettet når sang starter og slutter
+        scene (string): Beskriver hvilket QLC+ input som skal være aktivt under avspilling av sang
+        broadcast (string): Navnet på broadcast-meldingen som sendes på det lokale subnettet ved start og avslutning av avspillingen.
 
     Eks:
-        ["save_card", ["min_database.db", "123ABC", "Noah", "Vanilla_Ice_17sek", True, 0.5, True, button1, broadcast1] ]
+        ["save_card", ["min_database.db", "123ABC", "Noah", "Vanilla_Ice_17sek", True, 0.5, True, "button1", "broadcast1"] ]
         Dette vil lagre kortID-en og tilhørende verdier i databasen: min_database hos serveren
 
     Svar fra server:
@@ -179,6 +185,8 @@ Beskrivelse av funksjoner
 
         For at server skal kunne spille lydfila må den ligge i riktig mappe.
         Path til korrekt mappe er oppgitt på innstillinger-siden i server UI.
+        
+        Tilhørende parametre brukes også til å sette Scene, broadcast, osv.
 
 
 
@@ -267,7 +275,7 @@ Beskrivelse av funksjoner
     Meldingsform = ["qlc_input", [navn, verdi] ]
 
     Eks: 
-        ["qlc_input", [button1, 255] ]
+        ["qlc_input", ["button1", 255] ]
         Dette får serveren til å sende en UDP-meldinen (button1, 255) til QLC+
 
     Svar fra server:
